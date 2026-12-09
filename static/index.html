@@ -8,7 +8,7 @@
 </head>
 <body class="noproj">
 <header>
-  <div class="brand">Sub<b>Sync</b></div>
+  <div class="brand">Sub<b>Sync</b> <span id="appVer" class="appver"></span></div>
   <button id="btnSetup" class="ghost small clipbtn" title="Clip, script, dựng lại">
     <span id="clipName" class="clipname">Chưa mở clip</span><span class="caret">▾</span>
   </button>
@@ -18,6 +18,15 @@
   <button id="btnHelp" class="ghost small" title="Phím tắt (?)">?</button>
   <button id="btnExport" class="primary" disabled>Xuất file</button>
 </header>
+
+<div id="updBar" class="updbar hidden">
+  <span class="upddot"></span>
+  <span id="updText"></span>
+  <button id="btnUpdNotes" class="ghost small">Có gì mới</button>
+  <div class="spacer"></div>
+  <button id="btnUpdLater" class="ghost small">Để sau</button>
+  <button id="btnUpdApply" class="primary small">Cập nhật</button>
+</div>
 
 <!-- Màn hình khởi đầu / bảng thiết lập clip -->
 <section id="setup" class="setup">
@@ -214,6 +223,18 @@
   <div class="dlgbtns"><button data-close>Huỷ</button></div>
 </div>
 
+<div id="updDlg" class="dlg center hidden">
+  <h3 id="updDlgTitle">Bản cập nhật mới</h3>
+  <div id="updNotes" class="updnotes"></div>
+  <p id="updMsg" class="note"></p>
+  <div class="dlgbtns">
+    <a id="updLink" class="note updlink" target="_blank" rel="noopener">Xem trên GitHub</a>
+    <div class="spacer"></div>
+    <button data-close>Đóng</button>
+    <button id="btnUpdApply2" class="primary">Cập nhật</button>
+  </div>
+</div>
+
 <div id="helpDlg" class="dlg center hidden">
   <h3>Phím tắt</h3>
   <table class="keys">
@@ -244,7 +265,7 @@
     <tr><td>F</td><td>Về vừa khung</td></tr>
     <tr><td>Kéo sub trên video</td><td>Dời riêng sub đó (⇧ khoá dọc, double-click về chuẩn)</td></tr>
   </table>
-  <div class="dlgbtns"><button data-close>Đóng</button></div>
+  <div class="dlgbtns"><span id="helpVer" class="note"></span><div class="spacer"></div><button id="btnUpdCheck" class="small">Kiểm tra cập nhật</button><button data-close>Đóng</button></div>
 </div>
 
 <div id="exportDlg" class="dlg hidden">

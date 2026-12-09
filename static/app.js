@@ -1352,3 +1352,85 @@ loadRecent();
 $("#emptyHint").textContent = "";
 resizeCanvas();
 requestAnimationFrame(loop);
+
+// ---------- thông báo bản cập nhật mới (GitHub) ----------
+const UPD = { info: null, busy: false };
+const mdInline = (t) => escHtml(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`(.+?)`/g, "<code>$1</code>");
+
+function renderUpdate() {
+  const u = UPD.info;
+  if (!u) return;
+  $("#appVer").textContent = "v" + u.current;
+  $("#helpVer").textContent = `Phiên bản ${u.current}`;
+  const show = u.ok && u.newer && LS.get("subsync.updSkip") !== u.latest;
+  $("#updBar").classList.toggle("hidden", !show);
+  if (u.ok && u.newer) $("#updText").innerHTML = `Có bản SubSync mới <b>${escHtml(u.latest)}</b> (bạn đang dùng ${escHtml(u.current)}).`;
+  $("#updLink").href = u.url || "#";
+  $("#updNotes").innerHTML = (u.notes || []).map((n) =>
+    `<h4>${escHtml(n.version)}</h4><ul>${n.items.map((i) => `<li>${mdInline(i)}</li>`).join("")}</ul>`).join("")
+    || `<p class="note">Không có ghi chú thay đổi.</p>`;
+}
+
+async function checkUpdate(force) {
+  let u;
+  try { u = await api("/api/update" + (force ? "?force=1" : "")); } catch (e) { return null; }
+  UPD.info = u;
+  renderUpdate();
+  return u;
+}
+
+function openUpdDlg(msg, isErr) {
+  const u = UPD.info || {};
+  $("#updDlgTitle").textContent = u.newer ? `Bản mới ${u.latest}` : "SubSync đang là bản mới nhất";
+  $("#updNotes").classList.toggle("hidden", !u.newer);
+  $("#btnUpdApply2").classList.toggle("hidden", !u.newer);
+  $("#updMsg").textContent = msg || "";
+  $("#updMsg").classList.toggle("err", !!isErr);
+  $("#helpDlg").classList.add("hidden");
+  $("#updDlg").classList.remove("hidden");
+}
+
+async function applyUpdate() {
+  if (UPD.busy) return;
+  if (S.project) await api("/api/save", { cues: S.cues, style: S.style }).catch(() => {});
+  UPD.busy = true;
+  ["#btnUpdApply", "#btnUpdApply2"].forEach((s) => ($(s).disabled = true));
+  status("Đang tải bản cập nhật…");
+  openUpdDlg("Đang tải bản cập nhật…");
+  const r = await api("/api/update/apply", {}).catch((e) => ({ ok: false, error: String(e) }));
+  UPD.busy = false;
+  ["#btnUpdApply", "#btnUpdApply2"].forEach((s) => ($(s).disabled = false));
+  if (!r.ok) { status("Cập nhật lỗi"); openUpdDlg(r.error || "Cập nhật lỗi", true); return; }
+  $("#updBar").classList.add("hidden");
+  if (r.needs_deps) {
+    openUpdDlg(`Đã tải bản ${r.version}. Bản này cần cài thêm thư viện: đóng cửa sổ Terminal của SubSync rồi mở lại SubSync.command.`);
+    return;
+  }
+  openUpdDlg(`Đã cập nhật lên ${r.version}. Đang khởi động lại app…`);
+  const t0 = Date.now();
+  const wait = async () => {
+    await new Promise((res) => setTimeout(res, 1000));
+    try {
+      const v = await api("/api/update");
+      if (v.current === r.version) return location.reload();
+    } catch (e) {}
+    if (Date.now() - t0 < 30000) return wait();
+    openUpdDlg("App chưa tự khởi động lại. Hãy đóng cửa sổ Terminal và mở lại SubSync.command.", true);
+  };
+  wait();
+}
+
+$("#btnUpdNotes").onclick = () => openUpdDlg();
+$("#btnUpdLater").onclick = () => { if (UPD.info) LS.set("subsync.updSkip", UPD.info.latest); $("#updBar").classList.add("hidden"); };
+$("#btnUpdApply").onclick = applyUpdate;
+$("#btnUpdApply2").onclick = applyUpdate;
+$("#btnUpdCheck").onclick = async () => {
+  $("#btnUpdCheck").disabled = true;
+  const u = await checkUpdate(true);
+  $("#btnUpdCheck").disabled = false;
+  if (!u || !u.ok) openUpdDlg("Không kiểm tra được (mất mạng?). " + ((u && u.error) || ""), true);
+  else openUpdDlg();
+};
+$("#updDlg [data-close]").onclick = () => $("#updDlg").classList.add("hidden");
+checkUpdate(false);
+setInterval(() => checkUpdate(false), 6 * 3600 * 1000);

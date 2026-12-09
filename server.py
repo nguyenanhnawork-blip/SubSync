@@ -515,6 +515,127 @@ def reveal():
     return jsonify(ok=True)
 
 
+# ---------------- cập nhật từ GitHub ----------------
+REPO = "nguyenanhnawork-blip/SubSync"
+BRANCH = "main"
+RAW = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/"
+UPDATE_CACHE = {"t": 0.0, "data": None}
+KEEP_ON_UPDATE = {"projects", ".venv", ".git"}
+
+
+def local_version() -> str:
+    try:
+        with open(os.path.join(APP_DIR, "VERSION"), encoding="utf-8") as f:
+            return f.read().strip() or "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
+def vtuple(v: str):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
+
+
+def fetch(url: str, out: str | None = None, timeout: int = 8) -> str:
+    """Dùng curl có sẵn trên macOS: tránh lỗi chứng chỉ SSL của một số bản Python."""
+    cmd = ["curl", "-fsSL", "--max-time", str(timeout), "-H", "Cache-Control: no-cache", url]
+    if out:
+        cmd += ["-o", out]
+    r = subprocess.run(cmd, capture_output=True, text=out is None)
+    if r.returncode != 0:
+        raise RuntimeError(f"Không tải được {url} (curl {r.returncode})")
+    return r.stdout if out is None else out
+
+
+def changelog_since(text: str, current: str) -> list:
+    """Các mục '## x.y.z' mới hơn bản đang dùng: [{version, items}]."""
+    out, cur = [], None
+    for line in text.splitlines():
+        m = re.match(r"^##\s+v?(\d+\.\d+(?:\.\d+)?)", line)
+        if m:
+            cur = {"version": m.group(1), "items": []}
+            if vtuple(cur["version"]) > vtuple(current):
+                out.append(cur)
+            continue
+        if cur is not None and line.strip().startswith(("-", "*")):
+            cur["items"].append(line.strip()[1:].strip())
+    return out
+
+
+def is_git_install() -> bool:
+    return os.path.isdir(os.path.join(APP_DIR, ".git"))
+
+
+@app.get("/api/update")
+def update_check():
+    current = local_version()
+    if request.args.get("force") or not UPDATE_CACHE["data"] or time.time() - UPDATE_CACHE["t"] > 3600:
+        try:
+            latest = fetch(RAW + "VERSION").strip()
+            try:
+                notes = changelog_since(fetch(RAW + "CHANGELOG.md"), current)
+            except Exception:
+                notes = []
+            UPDATE_CACHE.update(t=time.time(), data={"latest": latest, "notes": notes})
+        except Exception as e:
+            return jsonify(ok=False, current=current, error=str(e))
+    d = UPDATE_CACHE["data"]
+    return jsonify(ok=True, current=current, latest=d["latest"],
+                   newer=vtuple(d["latest"]) > vtuple(current), notes=d["notes"],
+                   url=f"https://github.com/{REPO}", git=is_git_install())
+
+
+def update_from_zip():
+    import shutil
+    import tempfile
+    import zipfile
+    tmp = tempfile.mkdtemp(prefix="subsync_update_")
+    try:
+        z = fetch(f"https://github.com/{REPO}/archive/refs/heads/{BRANCH}.zip",
+                  out=os.path.join(tmp, "src.zip"), timeout=120)
+        with zipfile.ZipFile(z) as zf:
+            zf.extractall(tmp)
+        roots = [d for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))]
+        if len(roots) != 1 or not os.path.isfile(os.path.join(tmp, roots[0], "server.py")):
+            raise RuntimeError("File tải về không đúng cấu trúc SubSync")
+        src = os.path.join(tmp, roots[0])
+        for name in os.listdir(src):
+            if name in KEEP_ON_UPDATE:
+                continue
+            a, b = os.path.join(src, name), os.path.join(APP_DIR, name)
+            if os.path.isdir(a):
+                shutil.copytree(a, b, dirs_exist_ok=True)
+            else:
+                shutil.copy2(a, b)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@app.post("/api/update/apply")
+def update_apply():
+    if JOB["running"]:
+        return jsonify(ok=False, error="Đang có tác vụ chạy, đợi xong rồi cập nhật")
+    with open(os.path.join(APP_DIR, "requirements.txt"), "rb") as f:
+        req_before = f.read()
+    try:
+        if is_git_install():
+            r = subprocess.run(["git", "-C", APP_DIR, "pull", "--ff-only", "origin", BRANCH],
+                               capture_output=True, text=True, timeout=120)
+            if r.returncode != 0:
+                return jsonify(ok=False, error="git pull lỗi:\n" + (r.stderr or r.stdout).strip())
+        else:
+            update_from_zip()
+    except Exception as e:
+        return jsonify(ok=False, error=str(e))
+    with open(os.path.join(APP_DIR, "requirements.txt"), "rb") as f:
+        needs_deps = f.read() != req_before
+    UPDATE_CACHE.update(t=0.0, data=None)
+    log(f"Đã cập nhật lên {local_version()}")
+    if not needs_deps:
+        # Khởi động lại server với code mới; trang web tự tải lại.
+        threading.Timer(0.8, lambda: os.execv(sys.executable, [sys.executable, os.path.join(APP_DIR, "server.py"), "--no-browser"])).start()
+    return jsonify(ok=True, version=local_version(), restart=not needs_deps, needs_deps=needs_deps)
+
+
 if __name__ == "__main__":
     url = f"http://127.0.0.1:{PORT}/"
     print(f"SubSync đang chạy: {url}  (đóng cửa sổ Terminal để tắt)")
