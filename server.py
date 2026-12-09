@@ -610,6 +610,15 @@ def update_from_zip():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def restart_server():
+    """Chạy lại server.py trong cùng tiến trình (cùng cửa sổ Terminal).
+    Phải đóng socket đang nghe cổng trước, nếu không bản mới báo 'Address already in use'."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.closerange(3, 65536)
+    os.execv(sys.executable, [sys.executable, os.path.join(APP_DIR, "server.py"), "--no-browser"])
+
+
 @app.post("/api/update/apply")
 def update_apply():
     if JOB["running"]:
@@ -632,7 +641,7 @@ def update_apply():
     log(f"Đã cập nhật lên {local_version()}")
     if not needs_deps:
         # Khởi động lại server với code mới; trang web tự tải lại.
-        threading.Timer(0.8, lambda: os.execv(sys.executable, [sys.executable, os.path.join(APP_DIR, "server.py"), "--no-browser"])).start()
+        threading.Timer(0.8, restart_server).start()
     return jsonify(ok=True, version=local_version(), restart=not needs_deps, needs_deps=needs_deps)
 
 
