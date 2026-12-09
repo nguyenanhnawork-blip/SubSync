@@ -62,3 +62,13 @@ Project cũ vẫn còn trong "Mở gần đây".
 
 Style (cỡ chữ, nền, vị trí…) chỉnh ở nút **Style sub**, tính theo pixel trên khung 3840×2160. Project tự lưu trong thư mục `projects/`: mở lại cùng clip là có lại sub đã chỉnh.
 Cần font **Montserrat** cài trong máy để FCPXML hiển thị đúng. ProRes/burn-in dùng font đi kèm app.
+
+## Cập nhật
+Mỗi lần mở, app kiểm tra bản mới trên GitHub (kiểm tra lại mỗi 6 giờ). Khi có bản mới, một thông báo hiện ở đầu màn hình:
+- **Có gì mới**: xem danh sách thay đổi.
+- **Cập nhật**: tải bản mới, giữ nguyên `projects/`, rồi tự khởi động lại. Nếu bản mới cần thêm thư viện, app báo đóng Terminal rồi mở lại `SubSync.command`.
+- **Để sau**: ẩn thông báo cho tới khi có bản kế tiếp.
+
+Bấm **?** → **Kiểm tra cập nhật** để kiểm tra thủ công. Phiên bản đang dùng hiện cạnh logo.
+
+**Phát hành bản mới:** tăng số trong `VERSION`, thêm mục `## x.y.z` lên đầu `CHANGELOG.md`, rồi commit và push lên `main`.
