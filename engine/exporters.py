@@ -1,0 +1,316 @@
+"""Xuất SRT, FCPXML (Basic Title), ProRes 4444 alpha, burn-in MP4."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from typing import Callable, List
+from xml.sax.saxutils import escape
+
+from .media import encoders, ffmpeg_bin
+from .render import REF_H, cue_style, layout, merged, render_cue, wrap, sfont, font_file, font_names
+
+
+def quantize(cues: List[dict], fps: float, total_frames: int | None = None, style: dict | None = None) -> List[dict]:
+    out, prev_end = [], 0
+    for c in sorted(cues, key=lambda x: x["start"]):
+        if not c.get("text", "").strip():
+            continue
+        s = max(int(round(c["start"] * fps)), prev_end)
+        e = int(round(c["end"] * fps))
+        if total_frames is not None:
+            e = min(e, total_frames)
+        if e <= s:
+            continue
+        out.append({"text": c["text"], "s": s, "e": e, "st": cue_style(style, c)})
+        prev_end = e
+    return out
+
+
+def _tc(frames: int, fps: float) -> str:
+    ms = int(round(frames / fps * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def export_srt(cues, path, fps, style=None):
+    q = quantize(cues, fps, None, style)
+    with open(path, "w", encoding="utf-8") as f:
+        for i, c in enumerate(q, 1):
+            st = c["st"]
+            lines = wrap(c["text"], sfont(st, st["font_size"]), st["max_width"])
+            f.write(f"{i}\n{_tc(c['s'], fps)} --> {_tc(c['e'], fps)}\n" + "\n".join(lines) + "\n\n")
+    return path
+
+
+def _rt(frames: int, fps: float) -> str:
+    # thời gian hữu tỉ cho FCPXML
+    if abs(fps - round(fps)) < 1e-6:
+        return f"{frames * 100}/{int(round(fps)) * 100}s"
+    num = {23.976: 1001, 29.97: 1001, 59.94: 1001}.get(round(fps, 3), 1001)
+    den = int(round(fps * num))
+    return f"{frames * num}/{den}s"
+
+
+def export_fcpxml(cues, path, fps, W, H, duration, name="SUB EN", style=None, with_card=False, log=print):
+    """FCPXML: mỗi sub là 1 Basic Title sửa được. with_card=True: thêm card nền (PNG trong suốt) nằm ngay dưới chữ."""
+    from pathlib import Path
+    s = merged(style)
+    total = int(round(duration * fps))
+    q = quantize(cues, fps, total, style)
+    fr = _rt(1, fps)
+    ifps = int(round(fps))
+    fmt_name = f"FFVideoFormat{W}x{H}p{ifps}" if abs(fps - ifps) < 1e-6 else ""
+    # Basic Title (Motion template) đo Position và cỡ chữ theo khung chuẩn 1080, bất kể độ phân giải project
+    k = 1080 / REF_H
+    cards_dir = os.path.splitext(path)[0] + "_cards"
+    if with_card:
+        os.makedirs(cards_dir, exist_ok=True)
+        log(f"Vẽ {len(q)} card nền {W}x{H}…")
+    assets, items = [], []
+    for i, c in enumerate(q, 1):
+        st = c["st"]
+        ref_w = REF_H * W / H
+        L = layout(c["text"], int(ref_w), REF_H, st)
+        lines = L["lines"]
+        bx0, by0, bx1, by1 = L["box"]
+        pos_x = ((bx0 + bx1) / 2 - ref_w / 2) * k
+        pos_y = -((by0 + by1) / 2 - REF_H / 2) * k
+        al = st.get("align", "center")
+        al_param = {"left": "0 (Left)", "right": "2 (Right)"}.get(al, "1 (Center)")
+        fam, face = st.get("font_family") or "Montserrat", st.get("font_face") or "Medium"
+        shadow = ""
+        if st.get("shadow_on"):
+            import math
+            sc = st.get("shadow_color", "#000000").lstrip("#")
+            srgb = " ".join(f"{int(sc[j:j + 2], 16) / 255:.3f}" for j in (0, 2, 4))
+            sx, sy = float(st.get("shadow_x", 0)) * k, float(st.get("shadow_y", 4)) * k
+            dist = math.hypot(sx, sy)
+            ang = math.degrees(math.atan2(-sy, sx)) % 360
+            shadow = (f' shadowColor="{srgb} {float(st.get("shadow_opacity", 0.75)):.2f}" shadowOffset="{dist:.1f} {ang:.0f}"'
+                      f' shadowBlurRadius="{float(st.get("shadow_blur", 10)) * k:.1f}"')
+        col = st["text_color"].lstrip("#")
+        rgb = " ".join(f"{int(col[i:i + 2], 16) / 255:.3f}" for i in (0, 2, 4))
+        # chia thành các đoạn chữ theo định dạng từng chữ
+        segs = []
+        for li, wl in enumerate(L["wlines"]):
+            if li:
+                segs.append(("\n", {}))
+            for wi, w in enumerate(wl):
+                if wi:
+                    prev_a = wl[wi - 1]["pieces"][-1]["a"] if wl[wi - 1]["pieces"] else {}
+                    next_a = w["pieces"][0]["a"] if w["pieces"] else {}
+                    segs.append((" ", prev_a if prev_a == next_a else {}))
+                for pc in w["pieces"]:
+                    segs.append((pc["t"], pc["a"]))
+        merged_segs = []
+        for t, a in segs:
+            a = {kk: vv for kk, vv in a.items() if kk != "hl"}  # highlight nằm trong card, không có trong title
+            if merged_segs and merged_segs[-1][1] == a:
+                merged_segs[-1][0] += t
+            else:
+                merged_segs.append([t, a])
+        style_ids, defs, runs_xml = {}, [], []
+        for t, a in merged_segs:
+            key = repr(sorted(a.items()))
+            if key not in style_ids:
+                sid = f"ts{i}_{len(style_ids)}"
+                style_ids[key] = sid
+                c2 = (a.get("c") or st["text_color"]).lstrip("#")
+                rgb2 = " ".join(f"{int(c2[j:j + 2], 16) / 255:.3f}" for j in (0, 2, 4))
+                fs = st["font_size"] * k * float(a.get("s", 1.0))
+                face2 = "Bold" if a.get("b") else face
+                defs.append(f"""
+                <text-style-def id="{sid}">
+                  <text-style font="{escape(fam)}" fontSize="{fs:.0f}" fontFace="{escape(face2)}" fontColor="{rgb2} 1" alignment="{al}" lineSpacing="{(st['line_height'] - 1.2) * st['font_size'] * k:.0f}"{shadow}/>
+                </text-style-def>""")
+            runs_xml.append(f'<text-style ref="{style_ids[key]}">{escape(t)}</text-style>')
+        off, dur = _rt(c["s"], fps), _rt(c["e"] - c["s"], fps)
+        title_lane = 1
+        if with_card:
+            png = os.path.join(cards_dir, f"card_{i:03d}.png")
+            render_cue(c["text"], W, H, st, draw_text=False).save(png, optimize=True)
+            aid = f"c{i}"
+            assets.append(f'''
+    <asset id="{aid}" name="card_{i:03d}" start="0s" duration="0s" hasVideo="1" format="r3" videoSources="1">
+      <media-rep kind="original-media" src="{escape(Path(png).resolve().as_uri())}"/>
+    </asset>''')
+            items.append(f'''
+              <video ref="{aid}" lane="1" offset="{off}" name="CARD {i:03d}" start="0s" duration="{dur}"/>''')
+            title_lane = 2
+        items.append(f"""
+              <title ref="r2" lane="{title_lane}" offset="{off}" name="SUB {i:03d}" start="0s" duration="{dur}">
+                <param name="Position" key="9999/999166631/999166633/1/100/101" value="{pos_x:.1f} {pos_y:.1f}"/>
+                <param name="Alignment" key="9999/999166631/999166633/2/354/999169573/401" value="{al_param}"/>
+                <text>
+                  {''.join(runs_xml)}
+                </text>{''.join(defs)}
+              </title>""")
+    still_fmt = f'''
+    <format id="r3" name="FFVideoFormatRateUndefined" width="{W}" height="{H}" colorSpace="1-13-1"/>''' if with_card else ""
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.10">
+  <resources>
+    <format id="r1" name="{fmt_name}" frameDuration="{fr}" width="{W}" height="{H}" colorSpace="1-1-1 (Rec. 709)"/>
+    <effect id="r2" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>{still_fmt}{''.join(assets)}
+  </resources>
+  <library>
+    <event name="{escape(name)}">
+      <project name="{escape(name)}">
+        <sequence format="r1" duration="{_rt(total, fps)}" tcStart="0s" tcFormat="NDF">
+          <spine>
+            <gap name="Gap" offset="0s" start="0s" duration="{_rt(total, fps)}">{''.join(items)}
+            </gap>
+          </spine>
+        </sequence>
+      </project>
+    </event>
+  </library>
+</fcpxml>
+"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(xml)
+    return path
+
+
+def _concat_list(q, total, fps, W, H, style, tmp) -> str:
+    blank = os.path.join(tmp, "blank.png")
+    render_cue("", W, H, style).save(blank)
+    lines, cur = [], 0
+    for i, c in enumerate(q):
+        if c["s"] > cur:
+            lines += [f"file '{blank}'", f"duration {(c['s'] - cur) / fps:.6f}"]
+        png = os.path.join(tmp, f"cue_{i:04d}.png")
+        render_cue(c["text"], W, H, c["st"]).save(png, compress_level=1)
+        lines += [f"file '{png}'", f"duration {(c['e'] - c['s']) / fps:.6f}"]
+        cur = c["e"]
+    last = blank
+    if total > cur:
+        lines += [f"file '{blank}'", f"duration {(total - cur) / fps:.6f}"]
+    else:
+        last = os.path.join(tmp, f"cue_{len(q) - 1:04d}.png") if q else blank
+    lines.append(f"file '{last}'")  # quirk của concat demuxer
+    lst = os.path.join(tmp, "list.txt")
+    with open(lst, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return lst
+
+
+def _run_ffmpeg(cmd, total_sec, progress: Callable[[float], None] | None):
+    p = subprocess.Popen(cmd + ["-progress", "pipe:1", "-nostats"], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    for line in p.stdout:
+        m = re.match(r"out_time_(?:us|ms)=(\d+)", line.strip())
+        if m and progress and total_sec > 0:
+            progress(min(0.999, int(m[1]) / 1e6 / total_sec))
+    err = p.stderr.read()
+    if p.wait() != 0:
+        raise RuntimeError("ffmpeg lỗi:\n" + err[-2000:])
+    if progress:
+        progress(1.0)
+
+
+def _encode_still(png: str, mov: str, fps: float):
+    subprocess.run([ffmpeg_bin(), "-v", "error", "-y", "-i", png, "-frames:v", "1",
+                    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+                    "-alpha_bits", "8", "-vendor", "apl0", "-r", str(fps), mov], check=True)
+
+
+def _first_packet(mov: str) -> bytes:
+    import av
+    c = av.open(mov)
+    try:
+        for p in c.demux(c.streams.video[0]):
+            if p.size:
+                return bytes(p)
+    finally:
+        c.close()
+    raise RuntimeError("Không đọc được frame ProRes: " + mov)
+
+
+def export_prores(cues, path, fps, W, H, duration, style=None, progress=None, log=print):
+    """Mỗi sub chỉ encode ProRes 1 lần, rồi ghép packet lặp lại -> nhanh và đúng từng frame."""
+    from concurrent.futures import ThreadPoolExecutor
+    from fractions import Fraction
+    import av
+
+    total = int(round(duration * fps))
+    q = quantize(cues, fps, total, style)
+    tmp = tempfile.mkdtemp(prefix="subsync_")
+    try:
+        log(f"Vẽ và encode {len(q)} sub {W}x{H}…")
+        jobs = [("", os.path.join(tmp, "blank"), style)] + [(c["text"], os.path.join(tmp, f"c{i:04d}"), c["st"]) for i, c in enumerate(q)]
+        done = [0]
+
+        def work(job):
+            text, base, st = job
+            render_cue(text, W, H, st).save(base + ".png", compress_level=1)
+            _encode_still(base + ".png", base + ".mov", fps)
+            done[0] += 1
+            if progress:
+                progress(0.6 * done[0] / len(jobs))
+
+        with ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) // 2)) as ex:
+            list(ex.map(work, jobs))
+        blank = _first_packet(jobs[0][1] + ".mov")
+        frames = [_first_packet(b + ".mov") for _, b, _st in jobs[1:]]
+        log("Ghép ProRes 4444 alpha…")
+        tb = Fraction(1, int(round(fps))) if abs(fps - round(fps)) < 1e-6 else Fraction(1001, int(round(fps * 1001)))
+        src = av.open(jobs[0][1] + ".mov")
+        out = av.open(path, "w", format="mov")
+        st = out.add_stream_from_template(src.streams.video[0])
+        st.time_base = tb
+        try:
+            st.codec_context.codec_tag = "ap4h"
+        except Exception:
+            pass
+        timeline = [None] * total
+        for i, c in enumerate(q):
+            for f in range(c["s"], c["e"]):
+                timeline[f] = i
+        for f in range(total):
+            idx = timeline[f]
+            pkt = av.Packet(blank if idx is None else frames[idx])
+            pkt.stream = st
+            pkt.pts = pkt.dts = f
+            pkt.duration = 1
+            pkt.time_base = tb
+            pkt.is_keyframe = True
+            out.mux(pkt)
+            if progress and f % 250 == 0:
+                progress(0.6 + 0.4 * f / total)
+        out.close()
+        src.close()
+        if progress:
+            progress(1.0)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return path
+
+
+def export_burnin(cues, clip, path, fps, W, H, duration, style=None, progress=None, log=print):
+    total = int(round(duration * fps))
+    q = quantize(cues, fps, total, style)
+    tmp = tempfile.mkdtemp(prefix="subsync_")
+    try:
+        log(f"Vẽ {len(q)} sub {W}x{H}…")
+        lst = _concat_list(q, total, fps, W, H, style, tmp)
+        enc = encoders()
+        if "h264_videotoolbox" in enc:
+            venc = ["-c:v", "h264_videotoolbox", "-b:v", "16M" if H > 1200 else "10M", "-allow_sw", "1"]
+        else:
+            venc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+        log("Encode MP4 burn-in…")
+        cmd = [ffmpeg_bin(), "-v", "error", "-y", "-i", clip, "-f", "concat", "-safe", "0", "-i", lst,
+               "-filter_complex", f"[1:v]fps={fps},format=rgba[s];[0:v][s]overlay=0:0:eof_action=pass:format=auto,format=yuv420p[v]",
+               "-map", "[v]", "-map", "0:a?", *venc, "-c:a", "aac", "-b:a", "256k",
+               "-movflags", "+faststart", path]
+        _run_ffmpeg(cmd, duration, progress)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return path

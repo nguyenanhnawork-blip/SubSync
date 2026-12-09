@@ -1,0 +1,9 @@
+[
+ {"id": "montserrat", "name": "Montserrat", "family": "Montserrat", "files": {"var": "Montserrat[wght].ttf"}},
+ {"id": "inter", "name": "Inter", "family": "Inter", "files": {"var": "Inter-Variable.ttf"}},
+ {"id": "roboto", "name": "Roboto", "family": "Roboto", "files": {"var": "Roboto[wdth,wght].ttf"}},
+ {"id": "opensans", "name": "Open Sans", "family": "Open Sans", "files": {"var": "OpenSans[wdth,wght].ttf"}},
+ {"id": "sourcesans3", "name": "Source Sans 3", "family": "Source Sans 3", "files": {"var": "SourceSans3[wght].ttf"}},
+ {"id": "firasans", "name": "Fira Sans", "family": "Fira Sans",
+  "files": {"400": "FiraSans-Regular.ttf", "500": "FiraSans-Medium.ttf", "600": "FiraSans-SemiBold.ttf", "700": "FiraSans-Bold.ttf"}}
+]

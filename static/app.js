@@ -1,0 +1,1354 @@
+// SubSync front-end: timeline sub, preview style B, chỉnh sửa và xuất.
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const video = $("#video"), canvas = $("#tl"), ctx = canvas.getContext("2d");
+
+const S = {
+  project: null, cues: [], sel: -1, fps: 25, dur: 0,
+  pxPerSec: 40, scroll: 0, wave: [], style: {},
+  undo: [], redo: [], drag: null, follow: true, matches: [],
+};
+const REF_H = 2160;
+const RULER = 22, THUMB_Y = RULER, THUMB_H = 54, WAVE_Y = THUMB_Y + THUMB_H + 2, WAVE_H = 56,
+  TRACK_Y = WAVE_Y + WAVE_H + 6;
+let TRACK_H = 56;   // tự giãn theo chiều cao timeline
+
+// ---------- utils ----------
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  return r.json();
+}
+const snap = (t) => Math.max(0, Math.round(t * S.fps) / S.fps);
+function tc(t) {
+  const f = Math.round(t * S.fps), fps = Math.round(S.fps);
+  const ff = f % fps, s = Math.floor(f / fps);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}:${p(ff)}`;
+}
+function status(text, prog) {
+  $("#statusText").textContent = text;
+  if (prog !== undefined) $("#progress").style.width = `${Math.round(prog * 100)}%`;
+}
+function pushUndo() {
+  S.undo.push(JSON.stringify(S.cues));
+  if (S.undo.length > 200) S.undo.shift();
+  S.redo = [];
+}
+let saveT = null;
+function scheduleSave() {
+  clearTimeout(saveT);
+  $("#savedTag").textContent = "● Đang lưu…"; $("#savedTag").classList.remove("hidden", "ok");
+  saveT = setTimeout(async () => {
+    await api("/api/save", { cues: S.cues, style: S.style });
+    $("#savedTag").textContent = "● Đã lưu"; $("#savedTag").classList.add("ok");
+  }, 600);
+}
+function changed() { renderList(); draw(); updateOverlay(true); scheduleSave(); }
+
+// ---------- font & wrap (giống engine/render.py) ----------
+const mctx = document.createElement("canvas").getContext("2d");
+// font xem trước: mỗi (font_path, weight) nạp 1 lần
+S.fontCache = {};
+let fontSeq = 0;
+function fontFor(st) {
+  const key = (st.font_path || "bundled:montserrat") + "|" + (st.weight || 500);
+  let f = S.fontCache[key];
+  if (!f) {
+    const name = "SubFont" + ++fontSeq;
+    f = S.fontCache[key] = { name, ready: false };
+    const url = `/api/font?p=${encodeURIComponent(st.font_path || "bundled:montserrat")}&w=${st.weight || 500}&v=${Date.now()}`;
+    new FontFace(name, `url(${url})`, { weight: "100 900" }).load()
+      .then((ff) => { document.fonts.add(ff); f.ready = true; updateOverlay(true); })
+      .catch((e) => status("Không tải được font xem trước: " + e));
+  }
+  return f.ready ? f.name : "sans-serif";
+}
+function loadPreviewFont() { fontFor(S.style); syncFontSel(); updateOverlay(true); draw(); }
+function setMeasureFont(size, st) { st = st || S.style; mctx.font = `${st.weight || 500} ${size}px ${fontFor(st)}`; }
+const WEAK_END = new Set(["the","a","an","of","to","and","or","in","on","at","for","with","by","from","its","their","this","that","is","are","be","as","–","-"]);
+function breakCost(a) {
+  const size = parseFloat(mctx.font.match(/(\d+(?:\.\d+)?)px/)[1]);
+  if (/[,;:.!?]$/.test(a)) return -6 * size;
+  if (WEAK_END.has(a.split(" ").pop().toLowerCase())) return 2 * size;
+  return 0;
+}
+function wrap(text, maxW) {
+  const out = [];
+  for (let para of text.split("\n")) {
+    para = para.trim();
+    if (!para) continue;
+    if (mctx.measureText(para).width <= maxW) { out.push(para); continue; }
+    const words = para.split(" ");
+    let best = null;
+    for (let i = 1; i < words.length; i++) {
+      const a = words.slice(0, i).join(" "), b = words.slice(i).join(" ");
+      const wa = mctx.measureText(a).width, wb = mctx.measureText(b).width;
+      if (wa <= maxW && wb <= maxW) {
+        const score = Math.max(wa, wb) + (wa <= wb * 1.05 ? 0 : 0.15 * (wa - wb)) + breakCost(a);
+        if (!best || score < best[0]) best = [score, [a, b]];
+      }
+    }
+    if (best) { out.push(...best[1]); continue; }
+    let line = "";
+    for (const w of words) {
+      const t = (line + " " + w).trim();
+      if (mctx.measureText(t).width <= maxW || !line) line = t; else { out.push(line); line = w; }
+    }
+    if (line) out.push(line);
+  }
+  return out;
+}
+
+
+// ---------- định dạng từng chữ: {c=#hex s=1.3 b hl=#hex|chữ} ----------
+const SPAN_RE = /\{([^|{}]*)\|([^{}]*)\}/g;
+function parseAttrs(str) {
+  const o = {};
+  for (const tok of (str || "").split(/\s+/)) {
+    if (!tok) continue;
+    if (tok === "b") o.b = true;
+    else if (tok.includes("=")) {
+      const [k, v] = tok.split("=");
+      if (k === "s" && !isNaN(parseFloat(v))) o.s = Math.max(0.3, Math.min(4, parseFloat(v)));
+      else if ((k === "c" || k === "hl") && /^#[0-9a-fA-F]{6}$/.test(v)) o[k] = v.toLowerCase();
+    }
+  }
+  return o;
+}
+function attrKey(o) {
+  const parts = [];
+  if (o.b) parts.push("b");
+  if (o.c) parts.push("c=" + o.c);
+  if (o.hl) parts.push("hl=" + o.hl);
+  if (o.s && Math.abs(o.s - 1) > 1e-3) parts.push("s=" + (+o.s.toFixed(2)));
+  return parts.join(" ");
+}
+function runsOf(text) {
+  const out = []; let pos = 0, m;
+  SPAN_RE.lastIndex = 0;
+  while ((m = SPAN_RE.exec(text))) {
+    if (m.index > pos) out.push([text.slice(pos, m.index), {}]);
+    out.push([m[2], parseAttrs(m[1])]);
+    pos = SPAN_RE.lastIndex;
+  }
+  if (pos < text.length) out.push([text.slice(pos), {}]);
+  return out.filter((r) => r[0]);
+}
+const plainOf = (text) => runsOf(text || "").map((r) => r[0]).join("");
+function charModel(text) {
+  let p = ""; const a = [];
+  for (const [t, at] of runsOf(text || "")) { const k = attrKey(at); p += t; for (let i = 0; i < t.length; i++) a.push(k); }
+  return { p, a };
+}
+function serialize(p, a) {
+  let out = "", i = 0;
+  while (i < p.length) {
+    let j = i; while (j < p.length && a[j] === a[i]) j++;
+    const seg = p.slice(i, j).replace(/[{}|]/g, "");
+    out += a[i] ? `{${a[i]}|${seg}}` : seg.replace(/[{}]/g, "");
+    i = j;
+  }
+  return out;
+}
+function wordsOf(text) {
+  const out = []; let cur = [];
+  for (const [t, at] of runsOf(text || "")) {
+    let buf = "";
+    for (const ch of t) {
+      if (ch === " " || ch === "\t" || ch === "\n") {
+        if (buf) { cur.push([buf, at]); buf = ""; }
+        if (cur.length) { out.push(cur); cur = []; }
+        if (ch === "\n") out.push("\n");
+      } else buf += ch;
+    }
+    if (buf) cur.push([buf, at]);
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+const escHtml = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+function spanCss(at, forEditor) {
+  const css = [];
+  if (at.c) css.push(`color:${at.c}`);
+  if (at.b) css.push("font-weight:700");
+  if (at.s && at.s !== 1) css.push(`font-size:${forEditor ? Math.min(1.6, Math.max(0.7, at.s)) : at.s}em`);
+  if (at.hl) css.push(`background:${at.hl};border-radius:.18em;padding:0 .14em;margin:0 -.14em;-webkit-box-decoration-break:clone;box-decoration-break:clone`);
+  return css.join(";");
+}
+function richHtml(text, forEditor) {
+  return runsOf(text || "").map(([t, at]) => {
+    const k = attrKey(at);
+    return k ? `<span data-a="${k}" style="${spanCss(at, forEditor)}">${escHtml(t)}</span>` : escHtml(t);
+  }).join("");
+}
+// layout giống engine/render.py (đơn vị px khung tham chiếu)
+function pieceFont(st, at) {
+  const size = st.font_size * (at.s || 1);
+  const pst = at.b ? { ...st, weight: 700 } : st;
+  return { css: `${pst.weight || 500} ${size}px ${fontFor(pst)}`, size };
+}
+function balanced(items, spaceW, maxW, size) {
+  const out = []; let para = [];
+  const flush = (idx) => {
+    if (!idx.length) return;
+    const ws = idx.map((i) => items[i][1]);
+    const total = ws.reduce((a, b) => a + b, 0) + spaceW * (idx.length - 1);
+    if (total <= maxW) { out.push(idx); return; }
+    let best = null;
+    for (let j = 1; j < idx.length; j++) {
+      const wa = ws.slice(0, j).reduce((a, b) => a + b, 0) + spaceW * (j - 1);
+      const wb = ws.slice(j).reduce((a, b) => a + b, 0) + spaceW * (idx.length - j - 1);
+      if (wa <= maxW && wb <= maxW) {
+        const first = idx.slice(0, j).map((i) => items[i][0]).join(" ");
+        let bc = 0;
+        if (/[,;:.!?]$/.test(first)) bc = -6 * size; else if (WEAK_END.has(first.split(" ").pop().toLowerCase())) bc = 2 * size;
+        const score = Math.max(wa, wb) + (wa <= wb * 1.05 ? 0 : 0.15 * (wa - wb)) + bc;
+        if (!best || score < best[0]) best = [score, j];
+      }
+    }
+    if (best) { out.push(idx.slice(0, best[1]), idx.slice(best[1])); return; }
+    let line = [], lw = 0;
+    for (const i of idx) {
+      const w = items[i][1], add = line.length ? lw + spaceW + w : w;
+      if (add <= maxW || !line.length) { line.push(i); lw = add; } else { out.push(line); line = [i]; lw = w; }
+    }
+    if (line.length) out.push(line);
+  };
+  items.forEach((it, i) => { if (it[0] === "\n") { flush(para); para = []; } else para.push(i); });
+  flush(para);
+  return out;
+}
+function layoutRich(text, st) {
+  mctx.font = `${st.weight || 500} ${st.font_size}px ${fontFor(st)}`;
+  const spaceW = mctx.measureText(" ").width;
+  const ws = wordsOf(text).map((w) => {
+    if (w === "\n") return { text: "\n", w: 0, pieces: [] };
+    const pieces = w.map(([t, at]) => { const f = pieceFont(st, at); mctx.font = f.css; return { t, at, w: mctx.measureText(t).width }; });
+    return { text: w.map((p) => p[0]).join(""), w: pieces.reduce((a, p) => a + p.w, 0), pieces };
+  });
+  const lines = balanced(ws.map((w) => [w.text, w.w]), spaceW, st.max_width, st.font_size).map((l) => l.map((i) => ws[i]));
+  const widths = lines.map((l) => l.reduce((a, w) => a + w.w, 0) + spaceW * (l.length - 1));
+  const scales = lines.map((l) => Math.max(1, ...l.flatMap((w) => w.pieces.map((p) => p.at.s || 1))));
+  return { lines, widths, scales, spaceW };
+}
+
+// ---------- overlay preview ----------
+function videoRect() {
+  const v = $("#viewer").getBoundingClientRect();
+  const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
+  const sc = Math.min(v.width / vw, v.height / vh);
+  const w = vw * sc, h = vh * sc;
+  return { x: (v.width - w) / 2, y: (v.height - h) / 2, w, h };
+}
+let lastOv = null;
+function activeIndex(t) {
+  for (let i = 0; i < S.cues.length; i++) if (t >= S.cues[i].start && t < S.cues[i].end) return i;
+  return -1;
+}
+const CUE_KEYS = ["font_path","font_family","font_face","font_size","weight","line_height","text_color","box_color","box_opacity","pad_x","pad_y","radius","bottom","max_width","align","margin_x","offset_x","offset_y","box_on","shadow_on","shadow_color","shadow_opacity","shadow_blur","shadow_x","shadow_y"];
+const STYLE_DEFAULTS = { align: "center", margin_x: 200, offset_x: 0, offset_y: 0, box_on: true, shadow_on: false,
+  shadow_color: "#000000", shadow_opacity: 0.75, shadow_blur: 10, shadow_x: 0, shadow_y: 4 };
+function hasOverride(c) { return c && c.style && Object.keys(c.style).some((k) => CUE_KEYS.includes(k)); }
+function effStyle(c) {
+  const st = { ...STYLE_DEFAULTS, ...S.style };
+  if (c && c.style) for (const k of CUE_KEYS) if (c.style[k] !== undefined && c.style[k] !== null && c.style[k] !== "") st[k] = c.style[k];
+  return st;
+}
+function updateOverlay(force) {
+  const t = video.currentTime;
+  const i = activeIndex(t);
+  const c = S.cues[i];
+  const key = i + "|" + (c ? c.text + JSON.stringify(c.style || {}) : "") + "|" + $("#viewer").clientWidth + "x" + $("#viewer").clientHeight + "|" + (i === S.sel);
+  if (!force && key === lastOv) return;
+  lastOv = key;
+  const ov = $("#overlay");
+  const r = videoRect();
+  Object.assign(ov.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px" });
+  ov.innerHTML = "";
+  $$(".cue.active").forEach((e) => e.classList.remove("active"));
+  if (i < 0) return;
+  const el = document.querySelector(`.cue[data-i="${i}"]`);
+  if (el) el.classList.add("active");
+  const st = effStyle(c), k = r.h / REF_H, refW = r.w / k;
+  const Lr = layoutRich(c.text, st);
+  const textW = Math.max(0, ...Lr.widths);
+  const boxW = textW + 2 * st.pad_x;
+  let x0 = st.align === "left" ? st.margin_x : st.align === "right" ? refW - st.margin_x - boxW : (refW - boxW) / 2;
+  x0 += +st.offset_x || 0;
+  const box = document.createElement("div");
+  box.className = "box" + (i === S.sel ? " selbox" : "");
+  box.dataset.i = i;
+  box.title = "Kéo để dời sub này · ⇧ khoá dọc · double-click về vị trí chuẩn";
+  const rgb = st.box_color.match(/\w\w/g).map((h) => parseInt(h, 16));
+  Object.assign(box.style, {
+    left: x0 * k + "px",
+    width: boxW * k + "px",
+    bottom: (st.bottom + (+st.offset_y || 0)) * k + "px",
+    padding: `${st.pad_y * k}px ${st.pad_x * k}px`,
+    borderRadius: st.radius * k + "px",
+    background: st.box_on === false ? "transparent" : `rgba(${rgb.join(",")},${st.box_opacity})`,
+    color: st.text_color,
+    textShadow: st.shadow_on ? (() => {
+      const sc = (st.shadow_color || "#000000").match(/\w\w/g).map((h) => parseInt(h, 16));
+      return `${(+st.shadow_x || 0) * k}px ${(+st.shadow_y || 0) * k}px ${(+st.shadow_blur || 0) * k}px rgba(${sc.join(",")},${st.shadow_opacity ?? 0.75})`;
+    })() : "none",
+    fontSize: st.font_size * k + "px",
+    lineHeight: st.font_size * st.line_height * k + "px",
+    fontWeight: st.weight,
+    fontFamily: fontFor(st),
+    textAlign: st.align,
+  });
+  Lr.lines.forEach((l, li) => {
+    const d = document.createElement("div");
+    d.style.lineHeight = st.font_size * st.line_height * Lr.scales[li] * k + "px";
+    // gom các mảnh liền nhau cùng định dạng (kể cả khoảng trắng giữa 2 từ cùng định dạng)
+    const segs = [];
+    l.forEach((w, wi) => {
+      if (wi) {
+        const pa = l[wi - 1].pieces.at(-1)?.at || {}, na = w.pieces[0]?.at || {};
+        segs.push([" ", attrKey(pa) === attrKey(na) ? pa : {}]);
+      }
+      for (const p of w.pieces) segs.push([p.t, p.at]);
+    });
+    const merged = [];
+    for (const [t, at] of segs) {
+      const kk = attrKey(at);
+      if (merged.length && merged.at(-1)[2] === kk) merged.at(-1)[0] += t; else merged.push([t, at, kk]);
+    }
+    d.innerHTML = merged.map(([t, at, kk]) => (kk ? `<span style="${spanCss(at, false)}">${escHtml(t)}</span>` : escHtml(t))).join("");
+    box.appendChild(d);
+  });
+  ov.appendChild(box);
+}
+
+// kéo sub trên màn hình -> chỉnh riêng offset của sub đó
+$("#overlay").addEventListener("mousedown", (e) => {
+  const box = e.target.closest(".box");
+  if (!box || e.button !== 0) return;
+  e.preventDefault();
+  const i = +box.dataset.i, c = S.cues[i], st = effStyle(c);
+  if (S.sel !== i) select(i, false);
+  pushUndo();
+  const k = videoRect().h / REF_H * S.vz.s;
+  S.ovDrag = { i, x: e.clientX, y: e.clientY, ox: +st.offset_x || 0, oy: +st.offset_y || 0, k, moved: false };
+});
+window.addEventListener("mousemove", (e) => {
+  const d = S.ovDrag;
+  if (!d) return;
+  let dx = e.clientX - d.x, dy = e.clientY - d.y;
+  if (!d.moved && Math.hypot(dx, dy) < 3) return;
+  d.moved = true;
+  if (e.shiftKey) dx = 0;
+  const c = S.cues[d.i];
+  c.style = { ...(c.style || {}), offset_x: Math.round(d.ox + dx / d.k), offset_y: Math.round(d.oy - dy / d.k) };
+  updateOverlay(true);
+  if (S.scope === "cue") fillStyleDlg();
+});
+window.addEventListener("mouseup", () => {
+  const d = S.ovDrag;
+  S.ovDrag = null;
+  if (!d) return;
+  if (!d.moved) S.undo.pop(); else changed();
+});
+$("#overlay").addEventListener("dblclick", (e) => {
+  const box = e.target.closest(".box");
+  if (!box) return;
+  const c = S.cues[+box.dataset.i];
+  if (!c.style || (c.style.offset_x === undefined && c.style.offset_y === undefined)) return;
+  pushUndo();
+  delete c.style.offset_x; delete c.style.offset_y;
+  if (!Object.keys(c.style).length) delete c.style;
+  changed(); if (S.scope === "cue") fillStyleDlg();
+});
+
+// ---------- cue list ----------
+function renderList() {
+  const list = $("#cueList");
+  const keep = list.scrollTop;
+  list.innerHTML = "";
+  let warn = 0;
+  S.cues.forEach((c, i) => {
+    const row = document.createElement("div");
+    row.className = "cue" + (i === S.sel ? " sel" : "") + (hasOverride(c) ? " ovr" : "");
+    row.dataset.i = i;
+    const low = c.conf !== undefined && c.conf < 0.45;
+    if (low) warn++;
+    row.innerHTML = `<div class="num">${i + 1}</div><div class="tcs">${tc(c.start)} → ${tc(c.end)}
+      <span>${(c.end - c.start).toFixed(1)}s</span>${low ? '<span class="warn">● khớp kém</span>' : ""}${hasOverride(c) ? '<span class="ovtag">◆ riêng</span>' : ""}</div>`;
+    if (i === S.sel) {
+      row.appendChild(makeEditor(c));
+      row.appendChild(makeToolbar(c));
+    } else {
+      const d = document.createElement("div");
+      d.className = "txt"; d.innerHTML = richHtml(c.text, true);
+      row.appendChild(d);
+    }
+    row.addEventListener("mousedown", () => select(i, true));
+    list.appendChild(row);
+  });
+  list.scrollTop = keep;
+  $("#cueCount").textContent = S.cues.length;
+  applySearch();
+  $("#btnReview").textContent = `Cần soát (${warn})`;
+  $("#btnExport").disabled = !S.cues.length;
+}
+
+// ---------- ô soạn chữ có định dạng ----------
+function editorText(ed) {
+  // DOM -> markup
+  let p = ""; const a = [];
+  const walk = (node, key) => {
+    for (const n of node.childNodes) {
+      if (n.nodeType === 3) { p += n.nodeValue; for (let i = 0; i < n.nodeValue.length; i++) a.push(key); }
+      else if (n.nodeName === "BR") { p += "\n"; a.push(""); }
+      else {
+        const isBlock = n.nodeName === "DIV" || n.nodeName === "P";
+        if (isBlock && p.length && !p.endsWith("\n")) { p += "\n"; a.push(""); }
+        walk(n, n.dataset && n.dataset.a !== undefined ? n.dataset.a : key);
+      }
+    }
+  };
+  walk(ed, "");
+  const p2 = p.replace(/ /g, " ");
+  return serialize(p2, a);
+}
+function selOffsets(ed) {
+  const sel = window.getSelection();
+  if (!sel.rangeCount || !ed.contains(sel.anchorNode)) return null;
+  const r = sel.getRangeAt(0), pre = document.createRange();
+  pre.selectNodeContents(ed); pre.setEnd(r.startContainer, r.startOffset);
+  const start = pre.toString().length;
+  return { start, end: start + r.toString().length };
+}
+function setSel(ed, start, end) {
+  const pos = (off) => {
+    const it = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT); let n, acc = 0;
+    while ((n = it.nextNode())) { if (acc + n.nodeValue.length >= off) return [n, off - acc]; acc += n.nodeValue.length; }
+    return [ed, ed.childNodes.length];
+  };
+  const [sn, so] = pos(start), [en, eo] = pos(end);
+  const r = document.createRange(); r.setStart(sn, so); r.setEnd(en, eo);
+  const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+}
+function makeEditor(c) {
+  const ed = document.createElement("div");
+  ed.className = "editor"; ed.contentEditable = "true"; ed.spellcheck = false;
+  ed.innerHTML = richHtml(c.text, true);
+  let snap0 = null;
+  ed.addEventListener("focus", () => { snap0 = JSON.stringify(S.cues); });
+  ed.addEventListener("beforeinput", () => { if (snap0) { S.undo.push(snap0); S.redo = []; snap0 = null; } });
+  ed.addEventListener("input", () => { c.text = editorText(ed); draw(); updateOverlay(true); scheduleSave(); });
+  ed.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); document.execCommand("insertText", false, "\n"); }
+    if (e.key === "Escape") ed.blur();
+  });
+  ed.addEventListener("paste", (e) => { e.preventDefault(); document.execCommand("insertText", false, (e.clipboardData.getData("text/plain") || "").replace(/[{}|]/g, "")); });
+  ed.addEventListener("mousedown", (e) => e.stopPropagation());
+  ed.addEventListener("mouseup", () => (S.lastSel = selOffsets(ed)));
+  ed.addEventListener("keyup", () => (S.lastSel = selOffsets(ed)));
+  return ed;
+}
+function applyFmt(c, fn) {
+  const ed = document.querySelector(".cue.sel .editor");
+  if (!ed) return;
+  let r = selOffsets(ed) || S.lastSel;
+  const m = charModel(c.text);
+  if (!r) return status("Bôi chọn chữ cần định dạng trước.");
+  let { start, end } = r;
+  if (start === end) { // chưa bôi: lấy nguyên từ tại con trỏ
+    while (start > 0 && !/\s/.test(m.p[start - 1])) start--;
+    while (end < m.p.length && !/\s/.test(m.p[end])) end++;
+  }
+  if (start === end) return;
+  pushUndo();
+  for (let i = start; i < end; i++) m.a[i] = attrKey(fn(parseAttrs(m.a[i])));
+  c.text = serialize(m.p, m.a);
+  ed.innerHTML = richHtml(c.text, true);
+  setSel(ed, start, end); S.lastSel = { start, end };
+  draw(); updateOverlay(true); scheduleSave();
+  const row = ed.closest(".cue"); const tcs = row && row.querySelector(".tcs");
+}
+function makeToolbar(c) {
+  const tb = document.createElement("div");
+  tb.className = "fmtbar";
+  tb.innerHTML = `
+    <button data-f="c" data-v="#f4c430" title="Chữ vàng"><i style="background:#f4c430"></i></button>
+    <button data-f="c" data-v="#ff5a5f" title="Chữ đỏ"><i style="background:#ff5a5f"></i></button>
+    <button data-f="c" data-v="#4fb3ff" title="Chữ xanh"><i style="background:#4fb3ff"></i></button>
+    <label class="pick" title="Màu chữ khác"><input type="color" data-f="cpick" value="#f4c430">🎨</label>
+    <button data-f="b" title="Đậm"><b>B</b></button>
+    <button data-f="s-" title="Nhỏ hơn">A−</button>
+    <button data-f="s+" title="To hơn">A+</button>
+    <button data-f="hl" title="Highlight (nền sau chữ)">▌HL</button>
+    <label class="pick" title="Màu highlight"><input type="color" data-f="hlpick" value="${S.hlColor || "#e63946"}">▾</label>
+    <button data-f="clear" title="Xoá định dạng">✕</button>
+    <span class="spacer"></span>
+    <button data-act="cuestyle" class="wide" title="Mở Style chỉ cho sub này">Style riêng…</button>`;
+  tb.addEventListener("mousedown", (e) => { if (e.target.tagName !== "INPUT") e.preventDefault(); e.stopPropagation(); });
+  tb.querySelector('[data-act="cuestyle"]').onclick = () => { S.scope = "cue"; showTab("style"); };
+  tb.querySelectorAll("button[data-f]").forEach((b) => (b.onclick = () => {
+    const f = b.dataset.f, v = b.dataset.v;
+    applyFmt(c, (at) => {
+      if (f === "c") { if (at.c === v) delete at.c; else at.c = v; }
+      else if (f === "b") { if (at.b) delete at.b; else at.b = true; }
+      else if (f === "s+") at.s = Math.min(3, +((at.s || 1) + 0.1).toFixed(2));
+      else if (f === "s-") at.s = Math.max(0.5, +((at.s || 1) - 0.1).toFixed(2));
+      else if (f === "hl") { if (at.hl) delete at.hl; else at.hl = S.hlColor || "#e63946"; }
+      else if (f === "clear") return {};
+      return at;
+    });
+  }));
+  tb.querySelector('[data-f="cpick"]').addEventListener("change", (e) => applyFmt(c, (at) => ({ ...at, c: e.target.value })));
+  tb.querySelector('[data-f="hlpick"]').addEventListener("change", (e) => { S.hlColor = e.target.value; applyFmt(c, (at) => ({ ...at, hl: e.target.value })); });
+  return tb;
+}
+
+function select(i, seek) {
+  if (i === S.sel && !seek) return;
+  S.sel = i;
+  renderList();
+  if (!$("#paneStyle").classList.contains("hidden")) fillStyleDlg();
+  updateOverlay(true);
+  if (i >= 0) {
+    if (seek) video.currentTime = S.cues[i].start + 0.001;
+    const el = document.querySelector(`.cue[data-i="${i}"]`);
+    if (el) el.scrollIntoView({ block: "nearest" });
+    ensureVisible(S.cues[i].start);
+  }
+  draw();
+}
+
+// ---------- timeline ----------
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = canvas.clientWidth * dpr;
+  canvas.height = canvas.clientHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  TRACK_H = Math.max(40, canvas.clientHeight - TRACK_Y - 10);
+  draw();
+}
+const x2t = (x) => S.scroll + x / S.pxPerSec;
+const t2x = (t) => (t - S.scroll) * S.pxPerSec;
+function ensureVisible(t) {
+  const w = canvas.clientWidth;
+  if (t2x(t) < 40 || t2x(t) > w - 80) S.scroll = Math.max(0, t - (w * 0.25) / S.pxPerSec);
+}
+function niceStep() {
+  const target = 90 / S.pxPerSec;
+  for (const s of [0.04, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]) if (s >= target) return s;
+  return 600;
+}
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function draw() {
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#0d1017"; ctx.fillRect(0, 0, W, H);
+  // ruler
+  ctx.fillStyle = "#12151d"; ctx.fillRect(0, 0, W, RULER);
+  const step = niceStep();
+  ctx.font = "10px ui-monospace, Menlo, monospace"; ctx.fillStyle = "#6b7182"; ctx.strokeStyle = "#2a3040";
+  for (let t = Math.floor(S.scroll / step) * step; t < x2t(W); t += step) {
+    const x = Math.round(t2x(t)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(x, RULER - 7); ctx.lineTo(x, H); ctx.stroke();
+    ctx.fillText(tc(t).slice(3), x + 3, 13);
+  }
+  // thumbnails
+  drawThumbs(W);
+  // waveform
+  if (S.wave.length) {
+    ctx.fillStyle = "#33415e";
+    const mid = WAVE_Y + WAVE_H / 2;
+    for (let x = 0; x < W; x++) {
+      const a = Math.floor(x2t(x) * 100), b = Math.max(a + 1, Math.floor(x2t(x + 1) * 100));
+      let m = 0;
+      for (let k = a; k < b && k < S.wave.length; k++) m = Math.max(m, S.wave[k] || 0);
+      const h = m * (WAVE_H / 2 - 2);
+      if (h > 0.3) ctx.fillRect(x, mid - h, 1, h * 2);
+    }
+  }
+  // end of clip
+  if (S.dur) { const xe = t2x(S.dur); if (xe < W) { ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(xe, 0, W - xe, H); } }
+  // cues
+  ctx.font = "12px -apple-system, Inter, sans-serif";
+  S.cues.forEach((c, i) => {
+    const x0 = t2x(c.start), x1 = t2x(c.end);
+    if (x1 < 0 || x0 > W) return;
+    const sel = i === S.sel, low = c.conf !== undefined && c.conf < 0.45;
+    rr(x0 + 0.5, TRACK_Y, Math.max(2, x1 - x0 - 1), TRACK_H, 5);
+    const ovr = hasOverride(c);
+    if (S.matches.includes(i) && !sel) { ctx.save(); rr(x0 - 1.5, TRACK_Y - 1.5, Math.max(2, x1 - x0 + 2), TRACK_H + 3, 6); ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore(); rr(x0 + 0.5, TRACK_Y, Math.max(2, x1 - x0 - 1), TRACK_H, 5); }
+    ctx.fillStyle = sel ? (ovr ? "#45254f" : "#3b3210") : ovr ? "#3a2152" : "#1d3354"; ctx.fill();
+    ctx.lineWidth = sel ? 2 : 1;
+    ctx.strokeStyle = sel ? "#f4c430" : low ? "#ff9d3a" : ovr ? "#b072ff" : "#3a6bb0"; ctx.stroke();
+    ctx.save(); ctx.beginPath(); ctx.rect(x0 + 4, TRACK_Y, Math.max(0, x1 - x0 - 8), TRACK_H); ctx.clip();
+    ctx.fillStyle = sel ? "#f4c430" : ovr ? "#c9a2ff" : "#7fa6d9"; ctx.fillText(String(i + 1) + (ovr ? " ◆" : ""), x0 + 6, TRACK_Y + 15);
+    ctx.fillStyle = "#dfe6f3";
+    const words = plainOf(c.text).replace(/\n/g, " ").split(" "); let line = "", y = TRACK_Y + 31;
+    for (const w of words) {
+      const t = line ? line + " " + w : w;
+      if (ctx.measureText(t).width > x1 - x0 - 12 && line) { ctx.fillText(line, x0 + 6, y); y += 15; line = w; if (y > TRACK_Y + TRACK_H) break; }
+      else line = t;
+    }
+    if (y <= TRACK_Y + TRACK_H) ctx.fillText(line, x0 + 6, y);
+    ctx.restore();
+  });
+  // playhead
+  const px = t2x(video.currentTime || 0);
+  ctx.strokeStyle = "#f4c430"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke();
+  ctx.fillStyle = "#f4c430"; ctx.beginPath(); ctx.moveTo(px - 5, 0); ctx.lineTo(px + 5, 0); ctx.lineTo(px, 7); ctx.fill();
+}
+
+// ---------- thumbnails ----------
+S.thumbs = null; S.sheetImgs = [];
+async function loadThumbs() {
+  for (let k = 0; k < 600; k++) {
+    if (!S.project) return;
+    const r = await api("/api/thumbs");
+    if (r.state === "ready" && r.meta) {
+      S.thumbs = r.meta;
+      S.sheetImgs = r.meta.sheets.map((n) => { const im = new Image(); im.onload = draw; im.src = "/api/thumbs/" + n + "?v=" + Date.now(); return im; });
+      return draw();
+    }
+    if (r.state === "error") return;
+    await new Promise((res) => setTimeout(res, 1500));
+  }
+}
+function drawThumbs(W) {
+  ctx.fillStyle = "#0a0c11"; ctx.fillRect(0, THUMB_Y, W, THUMB_H);
+  const m = S.thumbs;
+  if (!m) return;
+  const tw = THUMB_H * m.w / m.h, per = m.cols * m.rows;
+  const end = S.dur ? Math.min(W, t2x(S.dur)) : W;
+  for (let x = Math.floor(-(t2x(0) % tw)) - tw; x < end; x += tw) {
+    if (x + tw < 0) continue;
+    const t = Math.max(0, x2t(x + tw / 2));
+    const idx = Math.min(m.count - 1, Math.floor(t / m.interval));
+    const im = S.sheetImgs[Math.floor(idx / per)];
+    if (!im || !im.complete || !im.naturalWidth) continue;
+    const k = idx % per, sx = (k % m.cols) * m.w, sy = Math.floor(k / m.cols) * m.h;
+    ctx.drawImage(im, sx, sy, m.w, m.h, x, THUMB_Y, Math.min(tw, end - x), THUMB_H);
+  }
+  ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.fillRect(0, THUMB_Y, W, THUMB_H);
+}
+
+function hit(x, y) {
+  if (y < TRACK_Y || y > TRACK_Y + TRACK_H) return null;
+  // 1) sub chứa đúng vị trí chuột: chỉ bắt mép NẰM BÊN TRONG sub đó, không lấn sang sub bên cạnh
+  for (let i = 0; i < S.cues.length; i++) {
+    const x0 = t2x(S.cues[i].start), x1 = t2x(S.cues[i].end);
+    if (x >= x0 && x <= x1) {
+      const edge = Math.max(2, Math.min(8, (x1 - x0) / 4));
+      if (x - x0 <= edge) return { i, mode: "in" };
+      if (x1 - x <= edge) return { i, mode: "out" };
+      return { i, mode: "move" };
+    }
+  }
+  // 2) đang ở khoảng trống: bắt mép gần nhất trong 6px
+  let best = null;
+  S.cues.forEach((c, i) => {
+    for (const [mode, t] of [["in", c.start], ["out", c.end]]) {
+      const d = Math.abs(x - t2x(t));
+      if (d <= 6 && (!best || d < best.d)) best = { i, mode, d };
+    }
+  });
+  return best ? { i: best.i, mode: best.mode } : null;
+}
+canvas.addEventListener("mousemove", (e) => {
+  if (S.drag) return;
+  const h = hit(e.offsetX, e.offsetY);
+  canvas.style.cursor = h ? (h.mode === "move" ? "grab" : "ew-resize") : "default";
+});
+canvas.addEventListener("mousedown", (e) => {
+  if (e.button === 1) {                      // chuột giữa: kéo để cuộn timeline
+    e.preventDefault();
+    S.drag = { mode: "pan", x0: e.clientX, scroll0: S.scroll };
+    S.follow = false;
+    canvas.style.cursor = "grabbing";
+    return;
+  }
+  if (e.button !== 0) return;
+  const x = e.offsetX, y = e.offsetY, h = hit(x, y);
+  if (h) {
+    pushUndo();
+    const c = S.cues[h.i];
+    const nb = h.mode === "in" ? S.cues[h.i - 1] : h.mode === "out" ? S.cues[h.i + 1] : null;
+    const touching = nb && Math.abs((h.mode === "in" ? nb.end : nb.start) - (h.mode === "in" ? c.start : c.end)) < 1.5 / S.fps;
+    S.drag = { ...h, x0: x, s0: c.start, e0: c.end, moved: false, roll: e.altKey && touching,
+               nb, nbS: nb && nb.start, nbE: nb && nb.end };
+    select(h.i, false);
+  } else {
+    S.drag = { mode: "scrub" };
+    video.currentTime = Math.max(0, Math.min(S.dur, x2t(x)));
+  }
+  e.preventDefault();
+});
+window.addEventListener("mousemove", (e) => {
+  const d = S.drag;
+  if (!d) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  if (d.mode === "pan") {
+    S.scroll = Math.max(0, d.scroll0 - (e.clientX - d.x0) / S.pxPerSec);
+    draw(); return;
+  }
+  if (d.mode === "scrub") { video.currentTime = Math.max(0, Math.min(S.dur, x2t(x))); draw(); return; }
+  const c = S.cues[d.i], prev = S.cues[d.i - 1], next = S.cues[d.i + 1];
+  if (!d.moved && Math.abs(x - d.x0) < 4) return; // chống lỡ tay: phải kéo quá 4px mới tính
+  const dt = (x - d.x0) / S.pxPerSec, minD = 2 / S.fps;
+  const lo = prev ? prev.end : 0, hi = next ? next.start : S.dur || 1e9;
+  d.moved = true;
+  if (d.roll && d.mode === "in") {          // ⌥ kéo mép chung: dời cả 2 sub
+    const t = Math.max(d.nbS + minD, Math.min(c.end - minD, snap(d.s0 + dt)));
+    c.start = t; d.nb.end = t;
+  } else if (d.roll && d.mode === "out") {
+    const t = Math.max(c.start + minD, Math.min(d.nbE - minD, snap(d.e0 + dt)));
+    c.end = t; d.nb.start = t;
+  } else if (d.mode === "move") {
+    const len = d.e0 - d.s0;
+    let s = snap(d.s0 + dt);
+    s = Math.max(lo, Math.min(hi - len, s));
+    c.start = s; c.end = snap(s + len);
+  } else if (d.mode === "in") {
+    c.start = Math.max(lo, Math.min(c.end - minD, snap(d.s0 + dt)));
+  } else {
+    c.end = Math.min(hi, Math.max(c.start + minD, snap(d.e0 + dt)));
+  }
+  draw(); updateOverlay(true);
+});
+window.addEventListener("mouseup", () => {
+  const d = S.drag;
+  S.drag = null;
+  if (!d) return;
+  if (d.mode === "pan") { canvas.style.cursor = "default"; return; }
+  if (d.mode !== "scrub") { if (!d.moved) S.undo.pop(); else changed(); }
+});
+canvas.addEventListener("auxclick", (e) => { if (e.button === 1) e.preventDefault(); });
+canvas.addEventListener("dblclick", (e) => { if (!hit(e.offsetX, e.offsetY)) addCue(x2t(e.offsetX)); });
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  if (e.ctrlKey || e.metaKey) {
+    const t = x2t(e.offsetX);
+    S.pxPerSec = Math.max(4, Math.min(400, S.pxPerSec * Math.exp(-e.deltaY * 0.004)));
+    S.scroll = Math.max(0, t - e.offsetX / S.pxPerSec);
+    $("#zoom").value = S.pxPerSec;
+  } else {
+    S.scroll = Math.max(0, S.scroll + (e.deltaX || e.deltaY) / S.pxPerSec);
+    S.follow = false;
+  }
+  draw();
+}, { passive: false });
+$("#zoom").addEventListener("input", (e) => {
+  const t = video.currentTime;
+  S.pxPerSec = +e.target.value;
+  S.scroll = Math.max(0, t - canvas.clientWidth * 0.3 / S.pxPerSec);
+  draw();
+});
+
+// ---------- editing ops ----------
+function insertSorted(c) {
+  S.cues.push(c);
+  S.cues.sort((a, b) => a.start - b.start);
+  return S.cues.indexOf(c);
+}
+function addCue(t) {
+  t = snap(t ?? video.currentTime);
+  if (activeIndex(t) >= 0) return status("Playhead đang nằm trong 1 sub, không thêm được.");
+  const next = S.cues.find((c) => c.start > t);
+  const end = Math.min(t + 2, next ? next.start : S.dur || t + 2);
+  if (end - t < 0.2) return;
+  pushUndo();
+  const i = insertSorted({ id: Date.now(), start: t, end: snap(end), text: "…", conf: 1 });
+  S.sel = i; changed();
+  setTimeout(() => { const ta = document.querySelector(".cue.sel textarea"); if (ta) { ta.focus(); ta.select(); } }, 30);
+}
+function splitCue() {
+  const i = S.sel >= 0 ? S.sel : activeIndex(video.currentTime);
+  if (i < 0) return;
+  const c = S.cues[i], t = snap(video.currentTime);
+  if (t <= c.start + 0.1 || t >= c.end - 0.1) return status("Đặt playhead vào giữa sub cần tách.");
+  pushUndo();
+  const m = charModel(c.text);
+  const starts = []; for (let j = 0; j < m.p.length; j++) if (!/\s/.test(m.p[j]) && (j === 0 || /\s/.test(m.p[j - 1]))) starts.push(j);
+  const frac = (t - c.start) / (c.end - c.start);
+  const k = Math.max(1, Math.min(starts.length - 1, Math.round(starts.length * frac)));
+  const cut = starts.length >= 2 ? starts[k] : m.p.length;
+  const left = serialize(m.p.slice(0, cut).replace(/\s+$/, ""), m.a.slice(0, cut));
+  const right = serialize(m.p.slice(cut), m.a.slice(cut));
+  const a = { ...c, end: t, text: left || c.text, style: c.style ? { ...c.style } : undefined };
+  const b = { ...c, id: Date.now(), start: t, text: right || "…", style: c.style ? { ...c.style } : undefined };
+  S.cues.splice(i, 1, a, b);
+  S.sel = i + 1; changed();
+}
+function mergeCue() {
+  const i = S.sel;
+  if (i < 0 || i >= S.cues.length - 1) return;
+  pushUndo();
+  const a = S.cues[i], b = S.cues[i + 1];
+  a.text = (a.text.trim() + " " + b.text.trim()).trim();
+  a.end = b.end;
+  a.conf = Math.min(a.conf ?? 1, b.conf ?? 1);
+  S.cues.splice(i + 1, 1);
+  changed();
+}
+function deleteCue() {
+  if (S.sel < 0) return;
+  pushUndo();
+  S.cues.splice(S.sel, 1);
+  S.sel = Math.min(S.sel, S.cues.length - 1);
+  changed();
+}
+function setInOut(which) {
+  if (S.sel < 0) return;
+  const c = S.cues[S.sel], t = snap(video.currentTime);
+  const prev = S.cues[S.sel - 1], next = S.cues[S.sel + 1];
+  pushUndo();
+  if (which === "in") c.start = Math.max(prev ? prev.end : 0, Math.min(c.end - 2 / S.fps, t));
+  else c.end = Math.min(next ? next.start : S.dur, Math.max(c.start + 2 / S.fps, t));
+  c.conf = 1;
+  changed();
+}
+function undo() { if (!S.undo.length) return; S.redo.push(JSON.stringify(S.cues)); S.cues = JSON.parse(S.undo.pop()); S.sel = Math.min(S.sel, S.cues.length - 1); changed(); }
+function redo() { if (!S.redo.length) return; S.undo.push(JSON.stringify(S.cues)); S.cues = JSON.parse(S.redo.pop()); changed(); }
+
+$("#btnAdd").onclick = () => addCue();
+$("#btnSplit").onclick = splitCue;
+$("#btnMerge").onclick = mergeCue;
+$("#btnDel").onclick = deleteCue;
+$("#btnIn").onclick = () => setInOut("in");
+$("#btnOut").onclick = () => setInOut("out");
+$("#btnUndo").onclick = undo;
+$("#btnRedo").onclick = redo;
+$("#btnPlay").onclick = () => (video.paused ? video.play() : video.pause());
+$("#btnReview").onclick = () => {
+  const n = S.cues.length;
+  for (let k = 1; k <= n; k++) {
+    const i = (Math.max(S.sel, -1) + k) % n;
+    if (S.cues[i].conf !== undefined && S.cues[i].conf < 0.45) return select(i, true);
+  }
+};
+
+// Undo / Redo: Ctrl/⌘+Z, Ctrl/⌘+Shift+Z, Ctrl+Y — chạy cả khi đang gõ trong ô chữ sub
+document.addEventListener("keydown", (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (!mod || e.altKey) return;
+  const k = e.key.toLowerCase();
+  const isUndo = k === "z" && !e.shiftKey;
+  const isRedo = (k === "z" && e.shiftKey) || (k === "y" && !e.shiftKey);
+  if (!isUndo && !isRedo) return;
+  const el = document.activeElement;
+  if (el && el.tagName === "INPUT" && el.closest(".setup")) return; // ô đường dẫn: giữ undo gốc
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable)) el.blur();
+  isUndo ? undo() : redo();
+  status(isUndo ? "Hoàn tác" : "Làm lại");
+}, true);
+
+document.addEventListener("keydown", (e) => {
+  const tag = document.activeElement?.tagName;
+  if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT" || document.activeElement?.isContentEditable) {
+    if (e.key === "Escape") document.activeElement.blur();
+    return;
+  }
+  const mod = e.metaKey || e.ctrlKey, f = 1 / S.fps;
+  if (e.code === "Space") { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); video.currentTime = Math.max(0, video.currentTime - (e.shiftKey ? 1 : f)); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); video.currentTime = Math.min(S.dur, video.currentTime + (e.shiftKey ? 1 : f)); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); select(Math.max(0, S.sel - 1), true); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); select(Math.min(S.cues.length - 1, S.sel + 1), true); }
+  else if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); showTab("subs"); $("#search").focus(); $("#search").select(); }
+  else if (mod) return;
+  else if (e.key === "s" || e.key === "S") splitCue();
+  else if (e.key === "m" || e.key === "M") mergeCue();
+  else if (e.key === "a" || e.key === "A") addCue();
+  else if (e.key === "i" || e.key === "I") setInOut("in");
+  else if (e.key === "o" || e.key === "O") setInOut("out");
+  else if (e.key === "Delete" || e.key === "Backspace") deleteCue();
+  else if (e.key === "?") $("#btnHelp").click();
+  else if (e.key === "1" || e.key === "2") zoomHovered(e.key === "2" ? 1 : -1);
+  else if (e.key === "f" || e.key === "F") resetView();
+  else if (e.key === "Escape") { $$(".dlg").forEach((d) => d.classList.add("hidden")); document.body.classList.remove("setupopen"); }
+  else if (e.key === "Enter" && S.sel >= 0) { e.preventDefault(); const ta = document.querySelector(".cue.sel textarea"); if (ta) ta.focus(); }
+});
+
+// ---------- playback loop ----------
+function loop() {
+  const t = video.currentTime || 0;
+  $("#tc").textContent = tc(t);
+  if (!video.paused && S.follow && !S.drag) {
+    const x = t2x(t), W = canvas.clientWidth;
+    if (x > W * 0.85 || x < 0) S.scroll = Math.max(0, t - W * 0.15 / S.pxPerSec);
+  }
+  if (!S.drag) draw();
+  updateOverlay(false);
+  requestAnimationFrame(loop);
+}
+video.addEventListener("play", () => { S.follow = true; $("#btnPlay").textContent = "❚❚"; });
+video.addEventListener("pause", () => ($("#btnPlay").textContent = "▶"));
+new ResizeObserver(() => { resizeCanvas(); updateOverlay(true); }).observe(document.body);
+
+// ---------- setup / jobs ----------
+$$("[data-pick]").forEach((b) => b.addEventListener("click", async () => {
+  const kind = b.dataset.pick;
+  const r = await api("/api/pick", { kind });
+  if (!r.ok) return status(r.error);
+  ({ clip: $("#inClip"), script: $("#inScript"), source: $("#inSource") })[kind].value = r.path;
+  if (kind === "clip") openClip();
+}));
+$("#btnOpen").onclick = openClip;
+$("#btnReplaceTop").onclick = () => $("#btnReplace").click();
+$("#btnReplace").onclick = async () => {
+  const r = await api("/api/pick", { kind: "clip" });
+  if (!r.ok) return status(r.error);
+  S.replaceClip = r.path;
+  $("#replaceFile").textContent = `${S.project.clip.split("/").pop()}  →  ${r.path.split("/").pop()}`;
+  document.body.classList.remove("setupopen");
+  $("#replaceDlg").classList.remove("hidden");
+};
+$$("#replaceDlg .choice").forEach((b) => (b.onclick = async () => {
+  $("#replaceDlg").classList.add("hidden");
+  await api("/api/save", { cues: S.cues, style: S.style });
+  const r = await api("/api/replace", { clip: S.replaceClip, mode: b.dataset.mode });
+  if (!r.ok) return status(r.error);
+  if (r.project) { loadProject(r.project); toast("✓ Đã thay clip, giữ nguyên sub"); }
+  if (r.job) pollJob();
+}));
+$("#btnSetup").onclick = () => { if (S.project) document.body.classList.toggle("setupopen"); };
+document.addEventListener("mousedown", (e) => {
+  if (document.body.classList.contains("setupopen") && !e.target.closest("#setup") && !e.target.closest("#btnSetup"))
+    document.body.classList.remove("setupopen");
+});
+async function loadRecent() {
+  const r = await api("/api/recent");
+  const box = $("#recentBox"), list = $("#recentList");
+  if (!r.length) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  list.innerHTML = r.map((p, i) => `<button class="recentitem" data-i="${i}" title="${escHtml(p.clip)}">
+      <span class="rname">${escHtml(p.name)}</span><span class="note">${p.cues} sub · ${p.when}${p.exists ? "" : " · không thấy file"}</span></button>`).join("");
+  list.querySelectorAll(".recentitem").forEach((b) => (b.onclick = () => { $("#inClip").value = r[+b.dataset.i].clip; openClip(); }));
+}
+
+async function openClip() {
+  const clip = $("#inClip").value.trim();
+  if (!clip) return;
+  status("Đang mở clip…");
+  const r = await api("/api/open", { clip });
+  if (!r.ok) return status(r.error);
+  loadProject(r.project);
+  status(r.project.proxy ? "Đang tạo proxy xem trước…" : "Đã mở clip.");
+  if (r.project.proxy) pollJob();
+}
+function loadProject(p) {
+  S.project = p;
+  S.fps = p.info.fps || 25; S.dur = p.info.duration || 0;
+  S.cues = p.cues || []; S.style = p.style; S.sel = -1; S.undo = []; S.redo = [];
+  $("#clipName").textContent = `${p.clip.split("/").pop()} · ${p.info.width}×${p.info.height} · ${S.fps}p · ${tc(S.dur)}`;
+  $("#inClip").value = p.clip;
+  if (p.script) $("#inScript").value = p.script;
+  if (p.source) $("#inSource").value = p.source;
+  $("#inLang").value = p.vo_lang || "auto";
+  $("#alignNote").textContent = p.align_note || "";
+  $("#outRes").value = `${p.out_w || 3840}x${p.out_h || 2160}`;
+  $("#btnAlign").disabled = false;
+  $("#btnReplace").disabled = false;
+  $("#emptyHint").classList.add("hidden");
+  document.body.classList.remove("noproj", "setupopen");
+  resetView();
+  setTimeout(resizeCanvas, 0);
+  video.src = "/api/video?t=" + Date.now();
+  fetch("/api/waveform").then((r) => r.json()).then((w) => { S.wave = w; draw(); });
+  S.thumbs = null; S.sheetImgs = []; loadThumbs();
+  S.pxPerSec = Math.max(4, Math.min(400, canvas.clientWidth / 60)); $("#zoom").value = S.pxPerSec; S.scroll = 0;
+  S.fontCache = {}; fillStyleDlg(); renderList(); draw(); loadPreviewFont();
+}
+
+$("#btnAlign").onclick = async () => {
+  if (S.cues.length && !confirm("Dựng lại sẽ thay toàn bộ sub hiện tại (vẫn hoàn tác được bằng ⌘Z). Tiếp tục?")) return;
+  const r = await api("/api/align", {
+    script: $("#inScript").value, source: $("#inSource").value, vo_lang: $("#inLang").value, style: S.style,
+  });
+  if (!r.ok) return status(r.error);
+  pushUndo();
+  pollJob();
+};
+
+let polling = false;
+async function pollJob() {
+  if (polling) return;
+  polling = true;
+  $("#btnAlign").disabled = true;
+  while (true) {
+    const j = await api("/api/status");
+    const last = j.log[j.log.length - 1] || "";
+    status(`${j.running ? "⏳ " : ""}${last}  ${j.running ? "(" + Math.round(j.elapsed) + "s)" : ""}`, j.progress);
+    const showBusy = j.running && (j.name === "align" || j.name === "replace");
+    $("#busyTitle").textContent = j.name === "replace" ? "Đang so 2 bản clip…" : "Đang nghe giọng đọc…";
+    $("#busy").classList.toggle("hidden", !showBusy);
+    if (showBusy) {
+      $("#busyBar").style.width = Math.round((j.progress || 0) * 100) + "%";
+      $("#busyText").textContent = `${last.replace(/^\d\d:\d\d:\d\d /, "")} · ${Math.round(j.elapsed)}s`;
+    }
+    $("#log").textContent = j.log.join("\n");
+    if (!j.running) {
+      polling = false;
+      $("#busy").classList.add("hidden");
+      $("#btnAlign").disabled = !S.project;
+      if (j.error) { status("Lỗi: " + j.error); $("#log").classList.remove("hidden"); }
+      else if (j.name === "align" && j.result) {
+        S.cues = j.result.cues; S.sel = -1;
+        $("#alignNote").textContent = j.result.note;
+        document.body.classList.remove("setupopen");
+        setTimeout(resizeCanvas, 0);
+        changed();
+      } else if (j.name === "replace" && j.result) {
+        loadProject(j.result.project);
+        $("#alignNote").textContent = j.result.note;
+        toast("✓ " + j.result.note);
+      } else if (j.name === "proxy") {
+        const t = video.currentTime; video.src = "/api/video?t=" + Date.now(); video.currentTime = t;
+      } else if (j.name === "export" && j.result) {
+        $("#exportOut").innerHTML = j.result.outputs.map((p) => `<a data-path="${p}">📂 ${p.split("/").pop()}</a>`).join("");
+        $$("#exportOut a").forEach((a) => (a.onclick = () => api("/api/reveal", { path: a.dataset.path })));
+        status("✓ Xuất xong → " + j.result.dir, 1);
+        toast("✓ Xuất xong " + j.result.outputs.length + " file");
+      }
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 700));
+  }
+}
+$("#btnLog").onclick = () => $("#log").classList.toggle("hidden");
+
+// ---------- tìm sub ----------
+const norm = (t) => (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
+S.matches = [];
+function applySearch() {
+  const q = norm($("#search").value.trim());
+  S.matches = [];
+  $$("#cueList .cue").forEach((row) => {
+    const i = +row.dataset.i, hit = !q || norm(plainOf(S.cues[i].text)).includes(q);
+    row.classList.toggle("hidden", !hit);
+    if (q && hit) S.matches.push(i);
+  });
+  $("#searchCount").textContent = q ? `${S.matches.length} kết quả` : "";
+  draw();
+}
+$("#search").addEventListener("input", () => applySearch());
+$("#search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && S.matches.length) {
+    e.preventDefault();
+    const cur = S.matches.indexOf(S.sel);
+    const nx = e.shiftKey ? (cur <= 0 ? S.matches.length - 1 : cur - 1) : (cur + 1) % S.matches.length;
+    select(S.matches[nx], true);
+    $("#search").focus();
+  } else if (e.key === "Escape") { $("#search").value = ""; applySearch(); $("#search").blur(); }
+});
+
+// ---------- phóng to / thu nhỏ khung xem ----------
+S.vz = { s: 1, x: 0, y: 0 };
+function applyView() {
+  $("#stage").style.transform = `translate(${S.vz.x}px, ${S.vz.y}px) scale(${S.vz.s})`;
+  const z = Math.abs(S.vz.s - 1) > 0.01 || Math.abs(S.vz.x) > 1 || Math.abs(S.vz.y) > 1;
+  $("#zoomTag").classList.toggle("hidden", !z);
+  $("#zoomPct").textContent = Math.round(S.vz.s * 100) + "%";
+  $("#viewer").classList.toggle("zoomed", S.vz.s > 1.01);
+}
+function resetView() { S.vz = { s: 1, x: 0, y: 0 }; applyView(); }
+function zoomAt(cx, cy, factor) {
+  const s2 = Math.max(0.5, Math.min(8, S.vz.s * factor));
+  const f = s2 / S.vz.s;
+  S.vz.x = cx - (cx - S.vz.x) * f;
+  S.vz.y = cy - (cy - S.vz.y) * f;
+  S.vz.s = s2;
+  if (s2 <= 1.001 && s2 >= 0.999) { S.vz.x = 0; S.vz.y = 0; }
+  applyView();
+}
+$("#viewer").addEventListener("wheel", (e) => {
+  if (!S.project) return;
+  e.preventDefault();
+  const r = $("#viewer").getBoundingClientRect(), cx = e.clientX - r.left, cy = e.clientY - r.top;
+  const trackpadPan = !e.ctrlKey && e.deltaMode === 0 && (Math.abs(e.deltaX) > 0.5 || Math.abs(e.deltaY) < 30) && S.vz.s > 1.01;
+  if (trackpadPan) { S.vz.x -= e.deltaX; S.vz.y -= e.deltaY; applyView(); return; }
+  const k = e.ctrlKey ? 0.012 : 0.0025;           // pinch trackpad gửi wheel + ctrlKey
+  zoomAt(cx, cy, Math.exp(-e.deltaY * k));
+}, { passive: false });
+$("#viewer").addEventListener("mousedown", (e) => {
+  if (e.target.closest(".box") || e.target.closest("#zoomTag")) return;
+  if (e.button === 1 || (e.button === 0 && S.vz.s > 1.01)) {
+    e.preventDefault();
+    S.vpan = { x: e.clientX, y: e.clientY, ox: S.vz.x, oy: S.vz.y };
+    $("#viewer").classList.add("panning");
+  }
+});
+window.addEventListener("mousemove", (e) => {
+  if (!S.vpan) return;
+  S.vz.x = S.vpan.ox + e.clientX - S.vpan.x; S.vz.y = S.vpan.oy + e.clientY - S.vpan.y; applyView();
+});
+window.addEventListener("mouseup", () => { if (S.vpan) { S.vpan = null; $("#viewer").classList.remove("panning"); } });
+$("#viewer").addEventListener("dblclick", (e) => { if (!e.target.closest(".box") && !e.target.closest("#zoomTag")) resetView(); });
+$("#btnFit").onclick = resetView;
+
+// ---------- dialogs ----------
+S.scope = "all";
+function scopeCue() { return S.scope === "cue" ? S.cues[S.sel] : null; }
+function curStyle() { const c = scopeCue(); return c ? effStyle(c) : { ...STYLE_DEFAULTS, ...S.style }; }
+function fillStyleDlg() {
+  const cueMode = S.scope === "cue", c = scopeCue();
+  $$("#scopeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.scope === S.scope));
+  $("#scopeCueLbl").textContent = S.sel >= 0 ? `Chỉ sub #${S.sel + 1}` : "Chỉ sub đang chọn";
+  $("#btnStyleReset").classList.toggle("hidden", !cueMode);
+  $("#styleHint").textContent = cueMode
+    ? (c ? "Chỉ sub này đổi theo. Ô vàng = đang chỉnh riêng, còn lại theo style chung." : "Hãy chọn 1 sub trên timeline hoặc danh sách.")
+    : "Áp dụng cho mọi sub (trừ thông số sub đã chỉnh riêng).";
+  const st = curStyle(), dis = cueMode && !c;
+  $$("[data-style]").forEach((inp) => {
+    const key = inp.dataset.style, v = st[key];
+    if (inp.type === "checkbox") inp.checked = v !== false && !!v;
+    else inp.value = inp.type === "color" && typeof v === "string" ? v.toLowerCase() : v ?? "";
+    inp.disabled = dis || (cueMode && key === "max_chars");
+    const lab = inp.previousElementSibling;
+    if (lab && lab.tagName === "LABEL") lab.classList.toggle("ov", !!(cueMode && c && c.style && c.style[key] !== undefined));
+  });
+  $("#fontSel").disabled = dis;
+  syncFontSel();
+}
+function setStyleValue(k, v) {
+  const c = scopeCue();
+  if (S.scope === "cue") {
+    if (!c) return;
+    if (S.styleArmed) { pushUndo(); S.styleArmed = false; }
+    c.style = { ...(c.style || {}), [k]: v };
+  } else {
+    S.style[k] = v;
+  }
+}
+$$("#scopeSeg button").forEach((b) => (b.onclick = () => { S.scope = b.dataset.scope; fillStyleDlg(); }));
+$("#btnStyleReset").onclick = () => {
+  const c = scopeCue();
+  if (!c || !c.style) return;
+  pushUndo(); delete c.style; changed(); fillStyleDlg();
+};
+$$("[data-style]").forEach((inp) => {
+  inp.addEventListener("focus", () => (S.styleArmed = true));
+  inp.addEventListener(inp.tagName === "SELECT" || inp.type === "checkbox" ? "change" : "input", () => {
+    const k = inp.dataset.style;
+    if (inp.type === "checkbox") { S.styleArmed = true; setStyleValue(k, inp.checked); if (S.scope === "cue") { renderList(); draw(); fillStyleDlg(); } updateOverlay(true); scheduleSave(); return; }
+    const v = inp.type === "color" || inp.type === "text" || (inp.tagName === "SELECT" && k !== "weight") ? inp.value : parseFloat(inp.value);
+    if (typeof v === "number" && isNaN(v)) return;
+    setStyleValue(k, v);
+    const st = curStyle();
+    if (k === "weight") {
+      const ws = S.weightCache[st.font_path || "bundled:montserrat"] || [];
+      const nm = (ws.find((w) => w.w === +st.weight) || {}).name || faceName(st.weight);
+      setStyleValue("font_face", nm);
+      $('[data-style="font_face"]').value = nm;
+    }
+    if (S.scope === "cue") { renderList(); draw(); fillStyleDlg(); }
+    updateOverlay(true); scheduleSave();
+  });
+});
+const WEIGHT_NAMES = { 100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold", 800: "ExtraBold", 900: "Black" };
+const faceName = (w) => WEIGHT_NAMES[Object.keys(WEIGHT_NAMES).reduce((a, b) => (Math.abs(b - w) < Math.abs(a - w) ? b : a))];
+S.fonts = [];
+async function initFonts() {
+  S.fonts = await api("/api/fonts");
+  const sel = $("#fontSel");
+  sel.innerHTML = S.fonts.map((f) => `<option value="bundled:${f.id}">${f.name}</option>`).join("") +
+    `<option value="custom" disabled>—</option><option value="pick">Font khác trong máy…</option>`;
+  syncFontSel();
+}
+S.weightCache = {};
+async function syncWeights() {
+  const st = curStyle(), fp = st.font_path || "bundled:montserrat";
+  let ws = S.weightCache[fp];
+  if (!ws) ws = S.weightCache[fp] = await api("/api/font_weights?p=" + encodeURIComponent(fp));
+  const sel = $("#weightSel");
+  sel.innerHTML = ws.map((w) => `<option value="${w.w}">${w.name}</option>`).join("");
+  const cur = +st.weight || 500;
+  const best = ws.reduce((a, b) => (Math.abs(b.w - cur) < Math.abs(a.w - cur) ? b : a), ws[0]);
+  sel.value = best.w;
+  sel.disabled = ws.length < 2 || (S.scope === "cue" && !scopeCue());
+  if (best.w !== cur) {                       // font mới không có độ đậm cũ -> lấy mức gần nhất
+    S.styleArmed = false;
+    setStyleValue("weight", best.w);
+    if (fp.startsWith("bundled:") || ws.length > 1) setStyleValue("font_face", best.name);
+    updateOverlay(true); scheduleSave();
+  }
+}
+function syncFontSel() {
+  syncWeights();
+  const sel = $("#fontSel"), p = curStyle().font_path || "bundled:montserrat";
+  if (!sel.options.length) return;
+  const custom = !p.startsWith("bundled:");
+  const opt = sel.querySelector('option[value="custom"]');
+  opt.textContent = custom ? p.split("/").pop() : "—";
+  sel.value = custom ? "custom" : p;
+  $("#btnFontInstall").disabled = custom;
+}
+async function applyFont(path, family, face) {
+  S.styleArmed = true;
+  setStyleValue("font_path", path); setStyleValue("font_family", family); setStyleValue("font_face", face);
+  fillStyleDlg(); renderList(); draw();
+  await api("/api/save", { cues: S.cues, style: S.style });
+  loadPreviewFont();
+}
+$("#fontSel").onchange = async (e) => {
+  const v = e.target.value;
+  if (v === "pick") {
+    const r = await api("/api/pick", { kind: "font" });
+    if (!r.ok) { syncFontSel(); return status(r.error); }
+    return applyFont(r.path, r.family, r.face);
+  }
+  const f = S.fonts.find((x) => "bundled:" + x.id === v);
+  if (f) applyFont(v, f.family, faceName(curStyle().weight || 500));
+};
+$("#btnFontInstall").onclick = async () => {
+  const p = curStyle().font_path || "bundled:montserrat";
+  const r = await api("/api/install_font", { id: p.split(":")[1] });
+  status(r.ok ? r.message : r.error);
+};
+function showTab(t) {
+  $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
+  $("#paneSubs").classList.toggle("hidden", t !== "subs");
+  $("#paneStyle").classList.toggle("hidden", t !== "style");
+  if (t === "style") fillStyleDlg();
+}
+$$(".tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+$("#btnExport").onclick = () => {
+  $("#helpDlg").classList.add("hidden");
+  const d = $("#exportDlg"); d.classList.toggle("hidden");
+  if (!d.classList.contains("hidden")) {
+    $("#expName").value = S.project.export_name || "";
+    S.expDir = S.project.export_dir || "";
+    previewExport();
+  }
+};
+function exportBody() {
+  const [w, h] = $("#outRes").value.split("x").map(Number);
+  return { kinds: $$("#exportDlg input[type=checkbox]:checked").map((c) => c.value), out_w: w, out_h: h,
+           name: $("#expName").value, dir: S.expDir || "" };
+}
+let expT = null;
+async function previewExport() {
+  const r = await api("/api/export_preview", exportBody());
+  if (!r.ok) return;
+  $("#expName").placeholder = r.name;
+  $("#expDir").textContent = r.dir.length > 48 ? "…" + r.dir.slice(-47) : r.dir; $("#expDir").title = r.dir;
+  S.expExists = r.files.filter((f) => f.exists).length;
+  $("#expPreview").innerHTML = r.files.map((f) => `<div class="${f.exists ? "exists" : ""}">${escHtml(f.file)}${f.exists ? " <b>· đã có, sẽ ghi đè</b>" : ""}</div>`).join("") || '<div class="note">Chưa chọn loại file.</div>';
+}
+$("#expName").addEventListener("input", () => { clearTimeout(expT); expT = setTimeout(previewExport, 200); });
+$$("#exportDlg input[type=checkbox]").forEach((c) => c.addEventListener("change", previewExport));
+$("#outRes").addEventListener("change", previewExport);
+$("#btnExpDir").onclick = async () => { const r = await api("/api/pick", { kind: "folder" }); if (r.ok) { S.expDir = r.path; previewExport(); } };
+$("#btnExpDirReset").onclick = () => { S.expDir = ""; previewExport(); };
+$("#btnHelp").onclick = () => { $("#exportDlg").classList.add("hidden"); $("#helpDlg").classList.toggle("hidden"); };
+function toast(msg) {
+  const t = document.createElement("div"); t.className = "toast"; t.textContent = msg;
+  document.body.appendChild(t); setTimeout(() => t.classList.add("show"), 10);
+  setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, 2600);
+}
+$$("[data-close]").forEach((b) => (b.onclick = () => b.closest(".dlg").classList.add("hidden")));
+$("#btnDoExport").onclick = async () => {
+  const body = exportBody();
+  if (!body.kinds.length) return;
+  await previewExport();
+  if (S.expExists && !confirm(`${S.expExists} file đã có sẵn và sẽ bị ghi đè. Tiếp tục?`)) return;
+  await api("/api/save", { cues: S.cues, style: S.style });
+  S.project.export_name = body.name; S.project.export_dir = body.dir;
+  const r = await api("/api/export", body);
+  if (!r.ok) return status(r.error);
+  $("#exportOut").innerHTML = "";
+  pollJob();
+};
+
+// ---------- phím 1 / 2: zoom panel đang trỏ chuột ----------
+S.mouse = { x: 0, y: 0, panel: "viewer" };
+window.addEventListener("mousemove", (e) => {
+  S.mouse.x = e.clientX; S.mouse.y = e.clientY;
+  const el = document.elementFromPoint(e.clientX, e.clientY);
+  if (!el) return;
+  if (el.closest("#viewer")) S.mouse.panel = "viewer";
+  else if (el.closest(".timeline")) S.mouse.panel = "timeline";
+  else if (el.closest(".sidepanel")) S.mouse.panel = "side";
+}, { passive: true });
+S.sideZoom = +(LS0("subsync.sideZoom") || 1);
+function LS0(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function applySideZoom() {
+  document.documentElement.style.setProperty("--sideZoom", S.sideZoom);
+  try { localStorage.setItem("subsync.sideZoom", S.sideZoom); } catch (e) {}
+}
+applySideZoom();
+function zoomHovered(dir) {
+  const f = dir > 0 ? 1.25 : 0.8;
+  if (S.mouse.panel === "viewer") {
+    if (!S.project) return;
+    const r = $("#viewer").getBoundingClientRect();
+    const inside = S.mouse.x >= r.left && S.mouse.x <= r.right && S.mouse.y >= r.top && S.mouse.y <= r.bottom;
+    zoomAt(inside ? S.mouse.x - r.left : r.width / 2, inside ? S.mouse.y - r.top : r.height / 2, f);
+  } else if (S.mouse.panel === "timeline") {
+    const r = canvas.getBoundingClientRect();
+    const mx = S.mouse.x >= r.left && S.mouse.x <= r.right ? S.mouse.x - r.left : t2x(video.currentTime || 0);
+    const t = x2t(mx);
+    S.pxPerSec = Math.max(4, Math.min(400, S.pxPerSec * f));
+    S.scroll = Math.max(0, t - mx / S.pxPerSec);
+    $("#zoom").value = S.pxPerSec;
+    draw();
+  } else if (S.mouse.panel === "side") {
+    S.sideZoom = Math.max(0.75, Math.min(1.6, +(S.sideZoom * (dir > 0 ? 1.1 : 1 / 1.1)).toFixed(3)));
+    applySideZoom();
+    status(`Cỡ chữ panel: ${Math.round(S.sideZoom * 100)}%`);
+  }
+}
+
+// ---------- kéo đổi kích thước panel ----------
+const LS = { get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+             set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+function setSideW(w) {
+  w = Math.max(300, Math.min(window.innerWidth * 0.6, w));
+  $(".sidepanel").style.width = w + "px"; return w;
+}
+function setTlH(h) {
+  h = Math.max(140, Math.min(window.innerHeight * 0.6, h));
+  canvas.style.height = h + "px"; return h;
+}
+function afterResize() { resizeCanvas(); updateOverlay(true); }
+if (LS.get("subsync.sideW")) setSideW(+LS.get("subsync.sideW"));
+if (LS.get("subsync.tlH")) setTlH(+LS.get("subsync.tlH"));
+function dragSplit(el, onMove, onEnd) {
+  el.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const x0 = e.clientX, y0 = e.clientY;
+    document.body.classList.add("resizing", el.classList.contains("v") ? "rcol" : "rrow");
+    el.classList.add("on");
+    const mv = (ev) => { onMove(ev.clientX - x0, ev.clientY - y0); afterResize(); };
+    const up = () => {
+      window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up);
+      document.body.classList.remove("resizing", "rcol", "rrow"); el.classList.remove("on"); onEnd();
+    };
+    window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up);
+  });
+}
+{
+  let w0 = 0, h0 = 0, w = 0, h = 0;
+  $("#splitV").addEventListener("mousedown", () => (w0 = $(".sidepanel").getBoundingClientRect().width), true);
+  dragSplit($("#splitV"), (dx) => (w = setSideW(w0 - dx)), () => LS.set("subsync.sideW", w));
+  $("#splitH").addEventListener("mousedown", () => (h0 = canvas.getBoundingClientRect().height), true);
+  dragSplit($("#splitH"), (dx, dy) => (h = setTlH(h0 - dy)), () => LS.set("subsync.tlH", h));
+  $("#splitV").addEventListener("dblclick", () => { setSideW(430); LS.set("subsync.sideW", 430); afterResize(); });
+  $("#splitH").addEventListener("dblclick", () => { setTlH(210); LS.set("subsync.tlH", 210); afterResize(); });
+}
+
+initFonts();
+loadRecent();
+$("#emptyHint").textContent = "";
+resizeCanvas();
+requestAnimationFrame(loop);

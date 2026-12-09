@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>SubSync</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="noproj">
+<header>
+  <div class="brand">Sub<b>Sync</b></div>
+  <button id="btnSetup" class="ghost small clipbtn" title="Clip, script, dựng lại">
+    <span id="clipName" class="clipname">Chưa mở clip</span><span class="caret">▾</span>
+  </button>
+  <button id="btnReplaceTop" class="small hdrbtn" title="Thay bằng clip mới (bản dựng mới), giữ nguyên sub">⇄ Thay clip</button>
+  <span id="savedTag" class="saved hidden">● Đã lưu</span>
+  <div class="spacer"></div>
+  <button id="btnHelp" class="ghost small" title="Phím tắt (?)">?</button>
+  <button id="btnExport" class="primary" disabled>Xuất file</button>
+</header>
+
+<!-- Màn hình khởi đầu / bảng thiết lập clip -->
+<section id="setup" class="setup">
+  <div class="setupcard">
+    <h2 class="starttitle">Dựng sub tự động</h2>
+    <p class="note startsub">Chọn clip final, thêm script nếu có. Không có script thì app tự nghe giọng đọc.</p>
+    <div class="row">
+      <label>Clip final</label>
+      <input id="inClip" placeholder="/Volumes/…/CII_V11.mp4">
+      <button data-pick="clip">Chọn…</button>
+      <button id="btnOpen">Mở</button>
+    </div>
+    <div class="row replacerow">
+      <label></label>
+      <button id="btnReplace" class="small">⇄ Thay bằng clip mới, giữ sub…</button>
+    </div>
+    <div class="row">
+      <label>Script sub <small>tuỳ chọn</small></label>
+      <input id="inScript" placeholder=".docx / .txt / .srt. Để trống = tự transcript giọng đọc">
+      <button data-pick="script">Chọn…</button>
+    </div>
+    <div class="row">
+      <label>Script giọng đọc <small>tuỳ chọn</small></label>
+      <input id="inSource" placeholder="Cùng ngôn ngữ voice, cùng số đoạn với script sub">
+      <button data-pick="source">Chọn…</button>
+    </div>
+    <div class="row">
+      <label>Giọng đọc</label>
+      <select id="inLang">
+        <option value="auto">Tự nhận</option>
+        <option value="vi">Tiếng Việt</option>
+        <option value="en">English</option>
+      </select>
+      <div class="spacer"></div>
+      <button id="btnAlign" class="primary" disabled>Nghe &amp; dựng sub</button>
+    </div>
+    <p id="alignNote" class="note"></p>
+    <div id="recentBox" class="recent hidden">
+      <div class="recenttitle">Mở gần đây</div>
+      <div id="recentList"></div>
+    </div>
+  </div>
+</section>
+
+<main>
+  <div id="viewer" class="viewer">
+    <div id="stage" class="stage">
+      <video id="video" preload="auto" playsinline></video>
+      <div id="overlay"></div>
+    </div>
+    <div id="zoomTag" class="zoomtag hidden"><span id="zoomPct">100%</span><button id="btnFit" class="small">Vừa khung</button></div>
+    <div id="emptyHint" class="empty"></div>
+  </div>
+  <div id="splitV" class="splitter v" title="Kéo để đổi độ rộng · double-click về mặc định"></div>
+  <aside class="sidepanel">
+    <div class="tabs">
+      <button data-tab="subs" class="on">Sub <span id="cueCount">0</span></button>
+      <button data-tab="style">Style</button>
+    </div>
+
+    <div id="paneSubs" class="pane">
+      <div class="cuebar">
+        <div class="search">
+          <input id="search" placeholder="Tìm sub…  (⌘F)">
+          <span id="searchCount" class="note"></span>
+        </div>
+        <button id="btnReview" class="ghost small" title="Nhảy tới sub khớp kém">Cần soát (0)</button>
+      </div>
+      <div id="cueList" class="cuelist"></div>
+    </div>
+
+    <div id="paneStyle" class="pane hidden">
+      <div class="stylehead">
+        <div class="seg" id="scopeSeg">
+          <button data-scope="all" class="on">Toàn bộ sub</button>
+          <button data-scope="cue"><span id="scopeCueLbl">Chỉ sub đang chọn</span></button>
+        </div>
+        <p id="styleHint" class="note"></p>
+      </div>
+      <div class="stylebody">
+        <details open>
+          <summary>Chữ</summary>
+          <div class="fontrow">
+            <select id="fontSel" class="fontname"></select>
+            <button id="btnFontInstall" class="small" title="Chép font vào ~/Library/Fonts để FCP dùng được khi import FCPXML">Cài vào máy</button>
+          </div>
+          <div class="grid">
+            <label>Cỡ chữ</label><input type="number" data-style="font_size" step="1">
+            <label>Độ đậm</label><select data-style="weight" id="weightSel"></select>
+            <label>Giãn dòng</label><input type="number" data-style="line_height" step="0.02">
+            <label>Màu chữ</label><input type="color" data-style="text_color">
+          </div>
+        </details>
+        <details open>
+          <summary>Card nền</summary>
+          <div class="grid">
+            <label>Hiện card</label><input type="checkbox" data-style="box_on" class="tgl">
+            <label>Màu nền</label><input type="color" data-style="box_color">
+            <label>Độ đục</label><input type="range" data-style="box_opacity" min="0" max="1" step="0.05">
+            <label>Đệm ngang</label><input type="number" data-style="pad_x">
+            <label>Đệm dọc</label><input type="number" data-style="pad_y">
+            <label>Bo góc</label><input type="number" data-style="radius">
+          </div>
+        </details>
+        <details open>
+          <summary>Đổ bóng chữ</summary>
+          <div class="grid">
+            <label>Bật đổ bóng</label><input type="checkbox" data-style="shadow_on" class="tgl">
+            <label>Màu bóng</label><input type="color" data-style="shadow_color">
+            <label>Độ đục</label><input type="range" data-style="shadow_opacity" min="0" max="1" step="0.05">
+            <label>Độ nhoè</label><input type="number" data-style="shadow_blur" min="0" step="2">
+            <label>Lệch ngang X</label><input type="number" data-style="shadow_x" step="1">
+            <label>Lệch dọc Y <small>(+ là xuống)</small></label><input type="number" data-style="shadow_y" step="1">
+          </div>
+        </details>
+        <details open>
+          <summary>Vị trí</summary>
+          <div class="grid">
+            <label>Căn lề</label><select data-style="align"><option value="center">Giữa</option><option value="left">Trái</option><option value="right">Phải</option></select>
+            <label>Cách mép dưới</label><input type="number" data-style="bottom">
+            <label>Dời ngang X</label><input type="number" data-style="offset_x" step="10">
+            <label>Dời dọc Y <small>(+ là lên)</small></label><input type="number" data-style="offset_y" step="10">
+            <label>Lề trái/phải <small>(căn trái/phải)</small></label><input type="number" data-style="margin_x" step="10">
+            <label>Rộng tối đa 1 dòng</label><input type="number" data-style="max_width" step="50">
+          </div>
+        </details>
+        <details>
+          <summary>Nâng cao</summary>
+          <p class="note help">Thường không cần đụng. App tự điền khi bạn chọn font.</p>
+          <div class="grid">
+            <label>Tên font khi xuất FCPXML</label><input type="text" data-style="font_family">
+            <label>Kiểu chữ khi xuất FCPXML</label><input type="text" data-style="font_face" placeholder="Medium, Bold…">
+          </div>
+          <p class="note help">Chỉ dùng cho file FCPXML. Nếu mở trong FCP mà sub hiện sai font, sửa 2 ô này cho giống hệt tên trong menu Font của FCP.</p>
+          <div class="grid">
+            <label>Số ký tự tối đa mỗi sub</label><input type="number" data-style="max_chars" step="5">
+          </div>
+          <p class="note help">Câu dài hơn sẽ tự tách thành nhiều sub. Chỉ có tác dụng khi bấm "Nghe &amp; dựng sub" lần sau, không đổi sub đang có.</p>
+        </details>
+      </div>
+      <div class="stylefoot"><button id="btnStyleReset" class="hidden">Về style chung</button></div>
+    </div>
+  </aside>
+</main>
+<div id="splitH" class="splitter h" title="Kéo để đổi chiều cao timeline · double-click về mặc định"></div>
+
+<section class="timeline">
+  <div class="tlbar">
+    <button id="btnPlay" class="icon" title="Phát / dừng (Space)">▶</button>
+    <span id="tc" class="tc">00:00:00:00</span>
+    <div class="sep"></div>
+    <div class="group">
+      <button id="btnAdd" class="icon" title="Thêm sub tại playhead (A)">＋</button>
+      <button id="btnSplit" class="icon" title="Tách sub tại playhead (S)">✂</button>
+      <button id="btnMerge" class="icon" title="Gộp với sub sau (M)">⊕</button>
+      <button id="btnDel" class="icon" title="Xoá sub (Delete)">⌫</button>
+    </div>
+    <div class="group">
+      <button id="btnIn" class="icon" title="Đặt điểm vào = playhead (I)">[</button>
+      <button id="btnOut" class="icon" title="Đặt điểm ra = playhead (O)">]</button>
+    </div>
+    <div class="group">
+      <button id="btnUndo" class="icon" title="Hoàn tác (⌘Z)">↶</button>
+      <button id="btnRedo" class="icon" title="Làm lại (⇧⌘Z)">↷</button>
+    </div>
+    <div class="spacer"></div>
+    <span class="zoomlbl" title="Zoom timeline (⌘ + cuộn)">⇔</span>
+    <input id="zoom" type="range" min="4" max="400" value="40">
+  </div>
+  <canvas id="tl"></canvas>
+</section>
+
+<footer id="status" class="status">
+  <div class="bar"><div id="progress"></div></div>
+  <span id="statusText">Sẵn sàng</span>
+  <button id="btnLog" class="ghost small">Log</button>
+</footer>
+<pre id="log" class="log hidden"></pre>
+
+<div id="busy" class="busy hidden">
+  <div class="busycard">
+    <div id="busyTitle" class="busytitle">Đang nghe giọng đọc…</div>
+    <div class="bigbar"><div id="busyBar"></div></div>
+    <div id="busyText" class="note"></div>
+  </div>
+</div>
+
+<div id="replaceDlg" class="dlg center hidden">
+  <h3>Thay clip, giữ sub</h3>
+  <p class="note" id="replaceFile"></p>
+  <button class="choice" data-mode="keep"><b>Giữ nguyên timing</b><span>Bản mới cùng cut, chỉ đổi màu, hình, mix… Sub giữ đúng vị trí cũ.</span></button>
+  <button class="choice" data-mode="resync"><b>Tự dời sub theo bản mới</b><span>Bản mới có cắt, chèn hoặc đổi nhịp. App nghe cả 2 bản rồi dời từng sub cho khớp lời đọc. Sub không chắc sẽ có viền cam.</span></button>
+  <p class="note">Project cũ vẫn giữ nguyên, mở lại được trong "Mở gần đây".</p>
+  <div class="dlgbtns"><button data-close>Huỷ</button></div>
+</div>
+
+<div id="helpDlg" class="dlg center hidden">
+  <h3>Phím tắt</h3>
+  <table class="keys">
+    <tr><th colspan="2">Phát &amp; di chuyển</th></tr>
+    <tr><td>Space</td><td>Phát / dừng</td></tr>
+    <tr><td>← / →</td><td>Lùi / tới 1 frame</td></tr>
+    <tr><td>⇧← / ⇧→</td><td>Lùi / tới 1 giây</td></tr>
+    <tr><td>↑ / ↓</td><td>Sub trước / sau</td></tr>
+    <tr><th colspan="2">Chỉnh sub</th></tr>
+    <tr><td>A</td><td>Thêm sub tại playhead</td></tr>
+    <tr><td>S</td><td>Tách sub tại playhead</td></tr>
+    <tr><td>M</td><td>Gộp với sub sau</td></tr>
+    <tr><td>I / O</td><td>Điểm vào / ra = playhead</td></tr>
+    <tr><td>Delete</td><td>Xoá sub</td></tr>
+    <tr><td>Enter / Esc</td><td>Sửa chữ / thoát ô chữ</td></tr>
+    <tr><td>⌘Z / ⇧⌘Z</td><td>Hoàn tác / làm lại</td></tr>
+    <tr><td>⌘F</td><td>Tìm sub (Enter: kết quả tiếp, ⇧Enter: trước)</td></tr>
+    <tr><th colspan="2">Zoom</th></tr>
+    <tr><td>1 / 2</td><td>Thu nhỏ / phóng to panel đang trỏ chuột: khung xem, timeline hoặc chữ ở panel phải</td></tr>
+    <tr><th colspan="2">Timeline</th></tr>
+    <tr><td>⌘ + cuộn</td><td>Zoom timeline</td></tr>
+    <tr><td>Cuộn / chuột giữa kéo</td><td>Cuộn timeline</td></tr>
+    <tr><td>⌥ + kéo mép giáp nhau</td><td>Dời mép chung 2 sub</td></tr>
+    <tr><td>Double-click chỗ trống</td><td>Thêm sub</td></tr>
+    <tr><th colspan="2">Khung xem</th></tr>
+    <tr><td>Cuộn chuột / pinch</td><td>Phóng to, thu nhỏ khung xem</td></tr>
+    <tr><td>Kéo chỗ trống / chuột giữa</td><td>Dời khung xem khi đang phóng to</td></tr>
+    <tr><td>F</td><td>Về vừa khung</td></tr>
+    <tr><td>Kéo sub trên video</td><td>Dời riêng sub đó (⇧ khoá dọc, double-click về chuẩn)</td></tr>
+  </table>
+  <div class="dlgbtns"><button data-close>Đóng</button></div>
+</div>
+
+<div id="exportDlg" class="dlg hidden">
+  <h3>Xuất file</h3>
+  <div class="exprow"><label>Tên file</label><input id="expName" placeholder="CII_V11_SUB" spellcheck="false"></div>
+  <div class="exprow"><label>Thư mục</label><span id="expDir" class="expdir"></span>
+    <button id="btnExpDir" class="small">Đổi…</button><button id="btnExpDirReset" class="small ghost" title="Về thư mục mặc định cạnh clip">↺</button></div>
+  <label class="chk"><input type="checkbox" value="prores" checked> ProRes 4444 alpha (.mov, đặt lên trên timeline FCP)</label>
+  <label class="chk"><input type="checkbox" value="fcpxml_card" checked> FCPXML + card nền (chữ sửa được, card PNG nằm dưới)</label>
+  <label class="chk"><input type="checkbox" value="fcpxml"> FCPXML chỉ chữ (Basic Title + đổ bóng)</label>
+  <label class="chk"><input type="checkbox" value="srt" checked> SRT</label>
+  <label class="chk"><input type="checkbox" value="burnin"> Burn-in MP4 preview (theo độ phân giải clip)</label>
+  <div class="row"><label>Độ phân giải layer</label>
+    <select id="outRes"><option value="3840x2160">3840×2160 (4K UHD)</option><option value="1920x1080">1920×1080</option></select>
+  </div>
+  <div id="expPreview" class="exppreview"></div>
+  <div id="exportOut"></div>
+  <div class="dlgbtns"><button data-close>Đóng</button><button id="btnDoExport" class="primary">Xuất</button></div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
