@@ -5,14 +5,17 @@
 <title>SubSync</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/icon_1024.png">
 </head>
 <body class="noproj">
 <header>
-  <div class="brand">Sub<b>Sync</b> <span id="appVer" class="appver"></span></div>
+  <div class="brand" title="Về trang chủ">Sub<b>Sync</b> <span id="appVer" class="appver"></span></div>
+  <button id="btnHome" class="ghost small hdrbtn" title="Về trang chủ">⌂</button>
   <button id="btnSetup" class="ghost small clipbtn" title="Clip, script, dựng lại">
     <span id="clipName" class="clipname">Chưa mở clip</span><span class="caret">▾</span>
   </button>
   <button id="btnReplaceTop" class="small hdrbtn" title="Thay bằng clip mới (bản dựng mới), giữ nguyên sub">⇄ Thay clip</button>
+  <span id="projFile" class="projfile"></span>
   <span id="savedTag" class="saved hidden">● Đã lưu</span>
   <div class="spacer"></div>
   <button id="btnHelp" class="ghost small" title="Phím tắt (?)">?</button>
@@ -42,6 +45,9 @@
     <div class="row replacerow">
       <label></label>
       <button id="btnReplace" class="small">⇄ Thay bằng clip mới, giữ sub…</button>
+      <div class="spacer"></div>
+      <button id="btnProjSave" class="small" title="Lưu project ra file .subsync (⌘S)">💾 Lưu</button>
+      <button id="btnProjSaveAs" class="small" title="Lưu thành bản mới, ví dụ _v2, _v3 (⇧⌘S)">Lưu thành bản mới…</button>
     </div>
     <div class="row">
       <label>Script sub <small>tuỳ chọn</small></label>
@@ -64,6 +70,7 @@
       <button id="btnAlign" class="primary" disabled>Nghe &amp; dựng sub</button>
     </div>
     <p id="alignNote" class="note"></p>
+    <div class="row"><label></label><button id="btnProjOpen" class="small">📂 Mở project từ file (.subsync)…</button></div>
     <div id="recentBox" class="recent hidden">
       <div class="recenttitle">Mở gần đây</div>
       <div id="recentList"></div>
@@ -251,6 +258,7 @@
     <tr><td>Delete</td><td>Xoá sub</td></tr>
     <tr><td>Enter / Esc</td><td>Sửa chữ / thoát ô chữ</td></tr>
     <tr><td>⌘Z / ⇧⌘Z</td><td>Hoàn tác / làm lại</td></tr>
+    <tr><td>⌘S / ⇧⌘S</td><td>Lưu project ra file / Lưu thành bản mới</td></tr>
     <tr><td>⌘F</td><td>Tìm sub (Enter: kết quả tiếp, ⇧Enter: trước)</td></tr>
     <tr><th colspan="2">Zoom</th></tr>
     <tr><td>1 / 2</td><td>Thu nhỏ / phóng to panel đang trỏ chuột: khung xem, timeline hoặc chữ ở panel phải</td></tr>

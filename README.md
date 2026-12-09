@@ -26,6 +26,10 @@ App chạy local trên Mac (Apple Silicon). Nghe giọng đọc trong clip final
 - **Khung xem**: cuộn chuột hoặc pinch trackpad để phóng to, kéo chỗ trống để dời, **F** hoặc double-click để về vừa khung.
 - Bấm **?** để xem toàn bộ phím tắt.
 
+## Lưu và chia sẻ project
+- **⌘S**: lưu project ra file `.subsync` (lần đầu hỏi tên, sau đó ghi đè). **⇧⌘S**: lưu thành bản mới, tự gợi ý `_v2`, `_v3`…
+- Người nhận: Trang chủ (⌂) → **Mở project từ file**. Nếu đường dẫn clip khác, app hỏi chọn lại clip.
+
 ## Thay clip mới, giữ sub
 Bấm tên clip trên cùng → **⇄ Thay bằng clip mới, giữ sub…** → chọn clip mới, rồi chọn:
 - **Giữ nguyên timing**: bản mới cùng cut (chỉ đổi màu, hình, mix…).
@@ -46,6 +50,7 @@ Project cũ vẫn còn trong "Mở gần đây".
 | Delete | Xoá sub |
 | Enter | Sửa chữ |
 | ⌘Z / ⇧⌘Z | Hoàn tác / làm lại |
+| ⌘S / ⇧⌘S | Lưu project / Lưu thành bản mới |
 | ⌘ + cuộn | Zoom timeline |
 
 ## File xuất

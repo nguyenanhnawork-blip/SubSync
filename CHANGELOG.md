@@ -2,6 +2,12 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.2.0
+- Màn hình đầu: chọn clip không còn tự nhảy vào màn hình làm việc. Thêm script (nếu có) rồi bấm **Nghe & dựng sub**; không có script vẫn bấm được.
+- Nút **⌂ Trang chủ** (hoặc bấm logo SubSync) để quay về màn hình đầu.
+- **⌘S** lưu project ra file `.subsync`, **⇧⌘S** lưu thành bản mới (_v2, _v3…). Trang chủ có **Mở project từ file** để mở lại hoặc nhận project từ người khác.
+- Clip mới chưa có sub thì tự mở bảng thiết lập để bấm Nghe & dựng sub.
+
 ## 1.1.0
 - Thông báo trong app khi có bản SubSync mới trên GitHub, xem được danh sách thay đổi.
 - Nút **Cập nhật** tải bản mới về và khởi động lại app, giữ nguyên các project.

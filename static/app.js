@@ -839,6 +839,7 @@ document.addEventListener("keydown", (e) => {
   const mod = e.metaKey || e.ctrlKey;
   if (!mod || e.altKey) return;
   const k = e.key.toLowerCase();
+  if (k === "s") { e.preventDefault(); e.stopImmediatePropagation(); saveProjectFile(e.shiftKey); return; }
   const isUndo = k === "z" && !e.shiftKey;
   const isRedo = (k === "z" && e.shiftKey) || (k === "y" && !e.shiftKey);
   if (!isUndo && !isRedo) return;
@@ -900,9 +901,41 @@ $$("[data-pick]").forEach((b) => b.addEventListener("click", async () => {
   const r = await api("/api/pick", { kind });
   if (!r.ok) return status(r.error);
   ({ clip: $("#inClip"), script: $("#inScript"), source: $("#inSource") })[kind].value = r.path;
-  if (kind === "clip") openClip();
+  if (kind === "clip") {
+    if (S.project && !document.body.classList.contains("noproj")) openClip();   // đang làm: mở luôn
+    else refreshStartButtons();
+  }
 }));
-$("#btnOpen").onclick = openClip;
+$("#btnOpen").onclick = () => openClip();
+function refreshStartButtons() {
+  if (!document.body.classList.contains("noproj")) return;
+  const has = !!$("#inClip").value.trim();
+  $("#btnAlign").disabled = !has;
+  $("#btnOpen").disabled = !has;
+}
+$("#inClip").addEventListener("input", refreshStartButtons);
+async function saveProjectFile(asNew) {
+  if (!S.project) return;
+  clearTimeout(saveT);
+  const r = await api("/api/project_save", { cues: S.cues, style: S.style, as_new: !!asNew });
+  if (!r.ok) return status(r.error);
+  S.project.project_file = r.path;
+  showProjFile();
+  document.body.classList.remove("setupopen");
+  toast("✓ Đã lưu " + r.path.split("/").pop()); status("Đã lưu project: " + r.path);
+}
+function showProjFile() {
+  const f = S.project && S.project.project_file;
+  $("#projFile").textContent = f ? "· " + f.split("/").pop() : "";
+  $("#projFile").title = f || "";
+}
+$("#btnProjSave").onclick = () => saveProjectFile(false);
+$("#btnProjSaveAs").onclick = () => saveProjectFile(true);
+$("#btnProjOpen").onclick = async () => {
+  const r = await api("/api/project_import", {});
+  if (!r.ok) return status(r.error);
+  $("#inClip").value = r.clip; openClip();
+};
 $("#btnReplaceTop").onclick = () => $("#btnReplace").click();
 $("#btnReplace").onclick = async () => {
   const r = await api("/api/pick", { kind: "clip" });
@@ -920,6 +953,23 @@ $$("#replaceDlg .choice").forEach((b) => (b.onclick = async () => {
   if (r.project) { loadProject(r.project); toast("✓ Đã thay clip, giữ nguyên sub"); }
   if (r.job) pollJob();
 }));
+async function goHome() {
+  if (S.project) { clearTimeout(saveT); await api("/api/save", { cues: S.cues, style: S.style }); }
+  video.pause();
+  S.project = null; S.cues = []; S.sel = -1; S.wave = []; S.thumbs = null; S.matches = [];
+  video.removeAttribute("src"); video.load();
+  $("#overlay").innerHTML = ""; $("#cueList").innerHTML = ""; $("#cueCount").textContent = "0";
+  $("#clipName").textContent = "Chưa mở clip"; $("#savedTag").classList.add("hidden"); $("#projFile").textContent = "";
+  $("#btnExport").disabled = true;
+  $$(".dlg").forEach((d) => d.classList.add("hidden"));
+  document.body.classList.remove("setupopen");
+  document.body.classList.add("noproj");
+  ["#inClip", "#inScript", "#inSource"].forEach((k) => ($(k).value = ""));
+  $("#alignNote").textContent = "";
+  refreshStartButtons(); loadRecent(); draw();
+}
+$("#btnHome").onclick = goHome;
+$(".brand").onclick = () => { if (S.project) goHome(); };
 $("#btnSetup").onclick = () => { if (S.project) document.body.classList.toggle("setupopen"); };
 document.addEventListener("mousedown", (e) => {
   if (document.body.classList.contains("setupopen") && !e.target.closest("#setup") && !e.target.closest("#btnSetup"))
@@ -935,15 +985,18 @@ async function loadRecent() {
   list.querySelectorAll(".recentitem").forEach((b) => (b.onclick = () => { $("#inClip").value = r[+b.dataset.i].clip; openClip(); }));
 }
 
-async function openClip() {
+async function openClip(opts = {}) {
   const clip = $("#inClip").value.trim();
-  if (!clip) return;
+  if (!clip) return false;
   status("Đang mở clip…");
   const r = await api("/api/open", { clip });
-  if (!r.ok) return status(r.error);
+  if (!r.ok) { status(r.error); toast("⚠ " + r.error); return false; }
   loadProject(r.project);
   status(r.project.proxy ? "Đang tạo proxy xem trước…" : "Đã mở clip.");
-  if (r.project.proxy) pollJob();
+  if (r.project.proxy && !opts.noPoll) pollJob();
+  // clip mới chưa có sub: mở sẵn bảng thiết lập để bấm "Nghe & dựng sub"
+  if (!S.cues.length && !opts.noPoll) document.body.classList.add("setupopen");
+  return true;
 }
 function loadProject(p) {
   S.project = p;
@@ -967,9 +1020,21 @@ function loadProject(p) {
   S.thumbs = null; S.sheetImgs = []; loadThumbs();
   S.pxPerSec = Math.max(4, Math.min(400, canvas.clientWidth / 60)); $("#zoom").value = S.pxPerSec; S.scroll = 0;
   S.fontCache = {}; fillStyleDlg(); renderList(); draw(); loadPreviewFont();
+  showProjFile();
 }
 
 $("#btnAlign").onclick = async () => {
+  const want = $("#inClip").value.trim();
+  if (want && (!S.project || S.project.clip !== want || document.body.classList.contains("noproj"))) {
+    if (!(await openClip({ noPoll: true }))) return;   // từ màn hình đầu: mở clip rồi dựng luôn
+    for (let k = 0; k < 900; k++) {                     // chờ tạo proxy xem trước (clip ProRes…) xong
+      const j = await api("/api/status");
+      if (!j.running) break;
+      status("⏳ Đang chuẩn bị clip… " + Math.round(j.elapsed) + "s");
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  if (!S.project) return status("Chọn clip trước.");
   if (S.cues.length && !confirm("Dựng lại sẽ thay toàn bộ sub hiện tại (vẫn hoàn tác được bằng ⌘Z). Tiếp tục?")) return;
   const r = await api("/api/align", {
     script: $("#inScript").value, source: $("#inSource").value, vo_lang: $("#inLang").value, style: S.style,
@@ -1347,8 +1412,25 @@ function dragSplit(el, onMove, onEnd) {
   $("#splitH").addEventListener("dblclick", () => { setTlH(210); LS.set("subsync.tlH", 210); afterResize(); });
 }
 
+window.SubSyncMenu = {
+  home: () => goHome(),
+  openClip: () => $('[data-pick="clip"]').click(),
+  openProject: () => $("#btnProjOpen").click(),
+  saveProject: () => saveProjectFile(false),
+  saveProjectAs: () => saveProjectFile(true),
+  replace: () => S.project && $("#btnReplace").click(),
+  export: () => S.project && $("#btnExport").click(),
+  undo: () => undo(), redo: () => redo(),
+  find: () => { showTab("subs"); $("#search").focus(); },
+  zoomIn: () => zoomAt($("#viewer").clientWidth / 2, $("#viewer").clientHeight / 2, 1.25),
+  zoomOut: () => zoomAt($("#viewer").clientWidth / 2, $("#viewer").clientHeight / 2, 0.8),
+  fit: () => resetView(),
+  tabSubs: () => showTab("subs"), tabStyle: () => showTab("style"),
+  help: () => $("#btnHelp").click(),
+};
 initFonts();
 loadRecent();
+refreshStartButtons();
 $("#emptyHint").textContent = "";
 resizeCanvas();
 requestAnimationFrame(loop);

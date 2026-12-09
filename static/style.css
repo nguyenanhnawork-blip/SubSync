@@ -186,6 +186,8 @@ body.rrow,body.rrow *{cursor:row-resize!important}
 body.resizing video{pointer-events:none}
 .timeline{border-top:0}
 .sidepanel .cuelist,.sidepanel .stylebody,.sidepanel .stylehead{zoom:var(--sideZoom,1)}
+.brand{cursor:pointer}
+.projfile{color:#8fa3c7;font-size:12px;max-width:22vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* ---------- thông báo cập nhật ---------- */
 .appver{font-size:11px;color:var(--muted);letter-spacing:0;margin-left:2px}

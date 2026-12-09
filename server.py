@@ -24,7 +24,8 @@ from engine.render import BUNDLED, DEFAULT_STYLE, bundled_files, font_file, font
 from engine.script import read_paragraphs
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJ_ROOT = os.path.join(APP_DIR, "projects")
+DATA_DIR = os.environ.get("SUBSYNC_DATA") or APP_DIR   # bản .app: ~/Library/Application Support/SubSync
+PROJ_ROOT = os.path.join(DATA_DIR, "projects")
 os.makedirs(PROJ_ROOT, exist_ok=True)
 PORT = int(os.environ.get("SUBSYNC_PORT", "8765"))
 
@@ -154,6 +155,100 @@ def font():
     else:
         st = p["style"] if p else {}
     return send_file(font_file(st), conditional=True, max_age=0)
+
+
+PROJECT_KEYS = ("clip", "cues", "style", "script", "source", "vo_lang", "out_w", "out_h",
+                "export_name", "export_dir", "align_note")
+
+
+def osa(script: str) -> str:
+    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def next_version_name(path: str) -> str:
+    """CII_V11.subsync -> CII_V11_v2.subsync, CII_V11_v2.subsync -> CII_V11_v3.subsync (bỏ qua tên đã có)."""
+    d, base = os.path.split(path)
+    stem = base[:-8] if base.endswith(".subsync") else base
+    m = re.match(r"^(.*)_v(\d+)$", stem)
+    root, n = (m.group(1), int(m.group(2)) + 1) if m else (stem, 2)
+    while os.path.exists(os.path.join(d, f"{root}_v{n}.subsync")):
+        n += 1
+    return f"{root}_v{n}.subsync"
+
+
+@app.post("/api/project_save")
+def project_save():
+    """Lưu project ra file .subsync. as_new=True: luôn hỏi tên (Save As, gợi ý _v2, _v3…)."""
+    p = STATE["project"]
+    if not p:
+        return jsonify(ok=False, error="Chưa mở clip")
+    body = request.json or {}
+    if body.get("cues") is not None:
+        p["cues"] = body["cues"]
+    if body.get("style"):
+        p["style"] = merged(body["style"])
+    stem = os.path.splitext(os.path.basename(p["clip"]))[0]
+    cur = p.get("project_file") or ""
+    path = body.get("path")
+    if not path and cur and not body.get("as_new") and os.path.isdir(os.path.dirname(cur)):
+        path = cur                                   # Lưu: ghi đè file đang mở
+    if not path:
+        if platform.system() != "Darwin":
+            return jsonify(ok=False, error="Chỉ hỗ trợ trên macOS")
+        if cur:
+            default_dir, default_name = os.path.dirname(cur), next_version_name(cur)
+        else:
+            default_dir, default_name = os.path.dirname(p["clip"]), f"{stem}.subsync"
+        title = "Lưu thành bản mới" if body.get("as_new") else "Lưu project SubSync"
+        path = osa(f'POSIX path of (choose file name with prompt "{title}" '
+                   f'default name "{default_name.replace(chr(34), "")}" '
+                   f'default location (POSIX file "{default_dir.replace(chr(34), "")}"))')
+        if not path:
+            return jsonify(ok=False, error="Đã huỷ")
+    if not path.endswith(".subsync"):
+        path += ".subsync"
+    data = {k: p.get(k) for k in PROJECT_KEYS if k in p}
+    data["subsync_version"] = 1
+    data["saved_at"] = time.strftime("%Y-%m-%d %H:%M")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    p["project_file"] = path
+    save_project()
+    return jsonify(ok=True, path=path)
+
+
+@app.post("/api/project_import")
+def project_import():
+    """Mở file .subsync: nếu không thấy clip gốc thì hỏi chọn lại clip."""
+    body = request.json or {}
+    path = body.get("path")
+    if not path:
+        if platform.system() != "Darwin":
+            return jsonify(ok=False, error="Chỉ hỗ trợ trên macOS")
+        path = osa('POSIX path of (choose file with prompt "Mở project SubSync (.subsync)")')
+        if not path:
+            return jsonify(ok=False, error="Đã huỷ")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        assert isinstance(data.get("cues"), list)
+    except Exception:
+        return jsonify(ok=False, error="File không phải project SubSync")
+    clip = body.get("clip") or data.get("clip", "")
+    if not os.path.isfile(clip):
+        name = os.path.basename(clip) or "clip"
+        clip = osa(f'POSIX path of (choose file with prompt "Không thấy clip {name}. Chọn lại clip cho project này")')
+        if not clip or not os.path.isfile(clip):
+            return jsonify(ok=False, error="Chưa chọn clip")
+    d = proj_dir_for(clip)
+    pj = os.path.join(d, "project.json")
+    p = {k: data[k] for k in PROJECT_KEYS if k in data}
+    p["clip"] = clip
+    p["project_file"] = path
+    with open(pj, "w", encoding="utf-8") as f:
+        json.dump(p, f, ensure_ascii=False, indent=1)
+    return jsonify(ok=True, clip=clip)
 
 
 @app.get("/api/recent")
