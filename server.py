@@ -218,6 +218,32 @@ def project_save():
     return jsonify(ok=True, path=path)
 
 
+def import_project_file(path: str, clip_override: str | None = None):
+    """Đọc file .subsync, ghi vào project của clip. Trả (clip, lỗi)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        assert isinstance(data.get("cues"), list)
+    except Exception:
+        return None, "File không phải project SubSync"
+    clip = clip_override or data.get("clip", "")
+    if not os.path.isfile(clip):
+        name = (os.path.basename(clip) or "clip").replace('"', "")
+        clip = osa(f'POSIX path of (choose file with prompt "Không thấy clip {name}. Chọn lại clip cho project này")')
+        if not clip or not os.path.isfile(clip):
+            return None, "Chưa chọn clip cho project"
+    d = proj_dir_for(clip)
+    p = {k: data[k] for k in PROJECT_KEYS if k in data}
+    p["clip"] = clip
+    p["project_file"] = path
+    with open(os.path.join(d, "project.json"), "w", encoding="utf-8") as f:
+        json.dump(p, f, ensure_ascii=False, indent=1)
+    return clip, None
+
+
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mxf", ".mkv", ".avi", ".webm", ".mts", ".m2ts", ".mpg", ".mpeg", ".wav", ".mp3", ".m4a", ".aif", ".aiff"}
+
+
 @app.post("/api/project_import")
 def project_import():
     """Mở file .subsync: nếu không thấy clip gốc thì hỏi chọn lại clip."""
@@ -229,25 +255,9 @@ def project_import():
         path = osa('POSIX path of (choose file with prompt "Mở project SubSync (.subsync)")')
         if not path:
             return jsonify(ok=False, error="Đã huỷ")
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        assert isinstance(data.get("cues"), list)
-    except Exception:
-        return jsonify(ok=False, error="File không phải project SubSync")
-    clip = body.get("clip") or data.get("clip", "")
-    if not os.path.isfile(clip):
-        name = os.path.basename(clip) or "clip"
-        clip = osa(f'POSIX path of (choose file with prompt "Không thấy clip {name}. Chọn lại clip cho project này")')
-        if not clip or not os.path.isfile(clip):
-            return jsonify(ok=False, error="Chưa chọn clip")
-    d = proj_dir_for(clip)
-    pj = os.path.join(d, "project.json")
-    p = {k: data[k] for k in PROJECT_KEYS if k in data}
-    p["clip"] = clip
-    p["project_file"] = path
-    with open(pj, "w", encoding="utf-8") as f:
-        json.dump(p, f, ensure_ascii=False, indent=1)
+    clip, err = import_project_file(path, body.get("clip"))
+    if err:
+        return jsonify(ok=False, error=err)
     return jsonify(ok=True, clip=clip)
 
 
@@ -263,6 +273,8 @@ def recent():
                 p = json.load(f)
         except Exception:
             continue
+        if os.path.splitext(p.get("clip", ""))[1].lower() not in VIDEO_EXT:
+            continue                            # project lỗi tạo từ file không phải video
         mt = os.path.getmtime(pj)
         out.append({"clip": p.get("clip", ""), "name": os.path.basename(p.get("clip", d)),
                     "cues": len(p.get("cues", [])), "mtime": mt,
@@ -277,6 +289,14 @@ def open_clip():
     clip = os.path.expanduser(request.json["clip"].strip())
     if not os.path.isfile(clip):
         return jsonify(ok=False, error="Không thấy file: " + clip)
+    ext = os.path.splitext(clip)[1].lower()
+    if ext == ".subsync":                     # chọn nhầm file project vào ô clip: mở project luôn
+        clip, err = import_project_file(clip)
+        if err:
+            return jsonify(ok=False, error=err)
+    elif ext not in VIDEO_EXT:
+        return jsonify(ok=False, error=f"{os.path.basename(clip)} không phải file video. "
+                                          "Muốn mở project .subsync thì dùng Tệp → Mở project từ file.")
     d = proj_dir_for(clip)
     pj = os.path.join(d, "project.json")
     if os.path.exists(pj):

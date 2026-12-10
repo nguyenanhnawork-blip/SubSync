@@ -2,6 +2,10 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.3.1
+- Chọn file project `.subsync` ở ô Clip final giờ mở đúng project (trước đây báo lỗi ffmpeg).
+- Chọn nhầm file không phải video thì app báo rõ, không tạo project lỗi trong "Mở gần đây".
+
 ## 1.3.0
 - Thanh menu **Tệp / Sửa / Xem / Trợ giúp** cạnh logo, có ghi phím tắt từng lệnh. Lệnh chưa dùng được sẽ mờ đi.
 - Mở app luôn vào trang chủ. Chọn clip xong vào thẳng trang làm việc, bảng thêm script và nút **Nghe & dựng sub** mở sẵn.

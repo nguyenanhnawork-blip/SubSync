@@ -1000,7 +1000,7 @@ function loadProject(p) {
   S.fps = p.info.fps || 25; S.dur = p.info.duration || 0;
   S.cues = p.cues || []; S.style = p.style; S.sel = -1; S.undo = []; S.redo = [];
   $("#clipName").textContent = `${p.clip.split("/").pop()} · ${p.info.width}×${p.info.height} · ${S.fps}p · ${tc(S.dur)}`;
-  $("#inClip").value = p.clip;
+  $("#inClip").value = p.clip;   // nếu vừa mở file .subsync thì ô clip đổi thành clip thật
   if (p.script) $("#inScript").value = p.script;
   if (p.source) $("#inSource").value = p.source;
   $("#inLang").value = p.vo_lang || "auto";
