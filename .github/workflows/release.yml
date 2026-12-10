@@ -1,0 +1,55 @@
+name: Release SubSync
+
+on:
+  push:
+    branches: [main]
+    paths: ["VERSION"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Đọc phiên bản
+        id: ver
+        run: echo "v=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Bỏ qua nếu bản này đã phát hành
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.ver.outputs.v }}" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Đóng gói SubSync.app + DMG
+        if: steps.exists.outputs.skip != 'true'
+        run: bash scripts/build_app.sh
+
+      - name: Ghi chú phát hành
+        if: steps.exists.outputs.skip != 'true'
+        run: python3 scripts/release_notes.py "${{ steps.ver.outputs.v }}" > dist/notes.md
+
+      - name: Tạo Release
+        if: steps.exists.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.v }}
+          name: SubSync v${{ steps.ver.outputs.v }}
+          body_path: dist/notes.md
+          make_latest: true
+          files: |
+            dist/SubSync_${{ steps.ver.outputs.v }}.dmg
+            dist/SubSync_${{ steps.ver.outputs.v }}_mac.zip

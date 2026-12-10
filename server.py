@@ -736,6 +736,11 @@ def restart_server():
 
 @app.post("/api/update/apply")
 def update_apply():
+    if os.environ.get("SUBSYNC_BUNDLE"):
+        # bản SubSync.app: mở trang Release để tải file .dmg mới, project nằm ngoài app nên giữ nguyên
+        if platform.system() == "Darwin":
+            subprocess.run(["open", f"https://github.com/{REPO}/releases/latest"])
+        return jsonify(ok=True, opened=True, version=local_version())
     if JOB["running"]:
         return jsonify(ok=False, error="Đang có tác vụ chạy, đợi xong rồi cập nhật")
     with open(os.path.join(APP_DIR, "requirements.txt"), "rb") as f:

@@ -1572,6 +1572,10 @@ async function applyUpdate() {
   UPD.busy = false;
   ["#btnUpdApply", "#btnUpdApply2"].forEach((s) => ($(s).disabled = false));
   if (!r.ok) { status("Cập nhật lỗi"); openUpdDlg(r.error || "Cập nhật lỗi", true); return; }
+  if (r.opened) {
+    openUpdDlg("Đã mở trang tải bản mới. Tải file SubSync_….dmg, mở ra rồi kéo SubSync vào Applications để thay bản cũ. Project của bạn vẫn giữ nguyên.");
+    return;
+  }
   $("#updBar").classList.add("hidden");
   if (r.needs_deps) {
     openUpdDlg(`Đã tải bản ${r.version}. Bản này cần cài thêm thư viện: đóng cửa sổ Terminal của SubSync rồi mở lại SubSync.command.`);

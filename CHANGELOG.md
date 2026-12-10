@@ -2,6 +2,11 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.4.0
+- Có bản **SubSync.app** tải từ trang Releases (file `.dmg`): mở bằng cửa sổ riêng, có icon, không cần Terminal hay trình duyệt.
+- Lần đầu mở app tự cài Python và thư viện (có cửa sổ tiến trình). Project lưu ở `~/Library/Application Support/SubSync`, cập nhật app không mất project.
+- Bản .app: nút **Cập nhật** mở trang tải bản mới nhất.
+
 ## 1.3.1
 - Chọn file project `.subsync` ở ô Clip final giờ mở đúng project (trước đây báo lỗi ffmpeg).
 - Chọn nhầm file không phải video thì app báo rõ, không tạo project lỗi trong "Mở gần đây".

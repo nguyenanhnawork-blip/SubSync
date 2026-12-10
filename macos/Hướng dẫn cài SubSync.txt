@@ -1,0 +1,21 @@
+SUBSYNC – APP DỰNG SUB TỰ ĐỘNG (Mac chip Apple M1/M2/M3/M4)
+
+CÀI ĐẶT
+1. Giải nén, kéo SubSync.app vào thư mục Applications.
+2. Lần đầu mở: chuột phải vào SubSync.app → Open → Open.
+   Nếu macOS vẫn chặn ("không thể xác minh"): vào System Settings → Privacy & Security,
+   kéo xuống bấm "Open Anyway" cạnh dòng SubSync, rồi mở lại app.
+3. App hỏi cài thư viện lần đầu → bấm "Cài đặt". Cần mạng, khoảng 1 GB, 3–10 phút.
+   Có cửa sổ tiến trình, cài xong app tự mở.
+4. Lần đầu bấm "Nghe & dựng sub", app tải thêm model nghe giọng đọc (~1.5 GB). Từ lần sau chạy offline.
+
+DÙNG
+- Chọn clip final (+ script nếu có) → "Nghe & dựng sub" → chỉnh trên timeline → "Xuất file".
+- Bấm "?" trong app để xem toàn bộ phím tắt.
+- Gửi project cho người khác: bấm tên clip trên cùng → "Lưu project ra file…" (.subsync).
+  Người nhận: màn hình đầu → "Mở project từ file". Nếu đường dẫn clip khác, app sẽ hỏi chọn lại clip.
+
+DỮ LIỆU
+- Project, model, thư viện nằm ở: ~/Library/Application Support/SubSync
+- Log khi có lỗi: ~/Library/Logs/SubSync.log (gửi file này khi báo lỗi)
+- Cập nhật app: chỉ cần thay SubSync.app mới, project vẫn giữ nguyên.

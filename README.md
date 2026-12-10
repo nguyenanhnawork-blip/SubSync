@@ -1,5 +1,16 @@
 # SubSync: dựng sub tự động từ clip final
 
+## ⬇️ Tải app (Mac chip Apple M1–M4)
+👉 **[Trang tải bản mới nhất](../../releases/latest)** → tải file `SubSync_x.y.z.dmg`
+1. Mở file `.dmg`, kéo **SubSync** vào **Applications**.
+2. Lần đầu mở: **chuột phải → Open**. Nếu vẫn bị chặn: System Settings → Privacy & Security → **Open Anyway**.
+3. App hỏi cài thư viện lần đầu (~1 GB, 3–10 phút, cần mạng) → bấm **Cài đặt**. Xong app tự mở.
+4. Dữ liệu: `~/Library/Application Support/SubSync` · Log lỗi: `~/Library/Logs/SubSync.log`
+
+**Phát hành bản mới:** tăng số trong `VERSION`, thêm mục `## x.y.z` lên đầu `CHANGELOG.md`, push lên `main`. GitHub Actions tự đóng gói `.dmg` và tạo trang Release.
+
+---
+
 App chạy local trên Mac (Apple Silicon). Nghe giọng đọc trong clip final, khớp với script, dựng layer sub trên timeline, cho chỉnh tay rồi xuất file.
 
 ## Chạy
