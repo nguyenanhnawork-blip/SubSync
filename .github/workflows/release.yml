@@ -3,7 +3,7 @@ name: Release SubSync
 on:
   push:
     branches: [main]
-    paths: ["VERSION"]
+    paths: ["VERSION", ".github/workflows/release.yml", "scripts/build_app.sh", "macos/**"]
   workflow_dispatch:
 
 permissions:
