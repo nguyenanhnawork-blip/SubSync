@@ -2,6 +2,10 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.3.0
+- Thanh menu **Tệp / Sửa / Xem / Trợ giúp** cạnh logo, có ghi phím tắt từng lệnh. Lệnh chưa dùng được sẽ mờ đi.
+- Mở app luôn vào trang chủ. Chọn clip xong vào thẳng trang làm việc, bảng thêm script và nút **Nghe & dựng sub** mở sẵn.
+
 ## 1.2.0
 - Màn hình đầu: chọn clip không còn tự nhảy vào màn hình làm việc. Thêm script (nếu có) rồi bấm **Nghe & dựng sub**; không có script vẫn bấm được.
 - Nút **⌂ Trang chủ** (hoặc bấm logo SubSync) để quay về màn hình đầu.

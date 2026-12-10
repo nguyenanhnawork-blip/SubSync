@@ -901,10 +901,7 @@ $$("[data-pick]").forEach((b) => b.addEventListener("click", async () => {
   const r = await api("/api/pick", { kind });
   if (!r.ok) return status(r.error);
   ({ clip: $("#inClip"), script: $("#inScript"), source: $("#inSource") })[kind].value = r.path;
-  if (kind === "clip") {
-    if (S.project && !document.body.classList.contains("noproj")) openClip();   // đang làm: mở luôn
-    else refreshStartButtons();
-  }
+  if (kind === "clip") openClip();   // chọn clip xong vào trang làm việc; clip chưa có sub thì bảng script + "Nghe & dựng sub" mở sẵn
 }));
 $("#btnOpen").onclick = () => openClip();
 function refreshStartButtons() {
@@ -995,7 +992,7 @@ async function openClip(opts = {}) {
   status(r.project.proxy ? "Đang tạo proxy xem trước…" : "Đã mở clip.");
   if (r.project.proxy && !opts.noPoll) pollJob();
   // clip mới chưa có sub: mở sẵn bảng thiết lập để bấm "Nghe & dựng sub"
-  if (!S.cues.length && !opts.noPoll) document.body.classList.add("setupopen");
+  if (!S.cues.length && !opts.noPoll) { document.body.classList.add("setupopen"); $("#btnAlign").disabled = false; }
   return true;
 }
 function loadProject(p) {
@@ -1013,6 +1010,7 @@ function loadProject(p) {
   $("#btnReplace").disabled = false;
   $("#emptyHint").classList.add("hidden");
   document.body.classList.remove("noproj", "setupopen");
+  $("#btnOpen").disabled = false;
   resetView();
   setTimeout(resizeCanvas, 0);
   video.src = "/api/video?t=" + Date.now();
@@ -1411,6 +1409,97 @@ function dragSplit(el, onMove, onEnd) {
   $("#splitV").addEventListener("dblclick", () => { setSideW(430); LS.set("subsync.sideW", 430); afterResize(); });
   $("#splitH").addEventListener("dblclick", () => { setTlH(210); LS.set("subsync.tlH", 210); afterResize(); });
 }
+
+
+// ---------- thanh menu (Tệp / Sửa / Xem / Trợ giúp) ----------
+const isMac = /Mac/.test(navigator.platform);
+const kb = (k) => (isMac ? k : k.replace(/⇧⌘/g, "Ctrl+Shift+").replace(/⌘/g, "Ctrl+").replace(/⇧/g, "Shift+"));
+const hasProj = () => !!S.project;
+const hasSel = () => !!S.project && S.sel >= 0;
+const MENUS = [
+  { name: "Tệp", items: [
+    { label: "Trang chủ", key: "", act: () => goHome(), on: hasProj },
+    "-",
+    { label: "Mở clip…", act: () => { if (S.project) goHome().then(() => $('[data-pick="clip"]').click()); else $('[data-pick="clip"]').click(); } },
+    { label: "Mở project từ file…", act: () => $("#btnProjOpen").click() },
+    "-",
+    { label: "Lưu project", key: "⌘S", act: () => saveProjectFile(false), on: hasProj },
+    { label: "Lưu thành bản mới…", key: "⇧⌘S", act: () => saveProjectFile(true), on: hasProj },
+    "-",
+    { label: "Clip & script, dựng lại sub…", act: () => document.body.classList.add("setupopen"), on: hasProj },
+    { label: "Thay clip, giữ sub…", act: () => $("#btnReplace").click(), on: hasProj },
+    "-",
+    { label: "Xuất file…", act: () => $("#btnExport").click(), on: () => hasProj() && S.cues.length > 0 },
+  ]},
+  { name: "Sửa", items: [
+    { label: "Hoàn tác", key: "⌘Z", act: () => undo(), on: () => hasProj() && S.undo.length > 0 },
+    { label: "Làm lại", key: "⇧⌘Z", act: () => redo(), on: () => hasProj() && S.redo.length > 0 },
+    "-",
+    { label: "Thêm sub tại playhead", key: "A", act: () => addCue(), on: hasProj },
+    { label: "Tách sub tại playhead", key: "S", act: () => splitCue(), on: hasSel },
+    { label: "Gộp với sub sau", key: "M", act: () => mergeCue(), on: hasSel },
+    { label: "Đặt điểm vào", key: "I", act: () => setInOut("in"), on: hasSel },
+    { label: "Đặt điểm ra", key: "O", act: () => setInOut("out"), on: hasSel },
+    { label: "Xoá sub", key: "⌫", act: () => deleteCue(), on: hasSel },
+    "-",
+    { label: "Tìm sub…", key: "⌘F", act: () => { showTab("subs"); $("#search").focus(); }, on: hasProj },
+    { label: "Sub cần soát tiếp theo", act: () => $("#btnReview").click(), on: hasProj },
+  ]},
+  { name: "Xem", items: [
+    { label: "Tab Sub", act: () => showTab("subs"), on: hasProj },
+    { label: "Tab Style", act: () => showTab("style"), on: hasProj },
+    "-",
+    { label: "Phóng to khung xem", key: "2", act: () => zoomAt($("#viewer").clientWidth / 2, $("#viewer").clientHeight / 2, 1.25), on: hasProj },
+    { label: "Thu nhỏ khung xem", key: "1", act: () => zoomAt($("#viewer").clientWidth / 2, $("#viewer").clientHeight / 2, 0.8), on: hasProj },
+    { label: "Vừa khung", key: "F", act: () => resetView(), on: hasProj },
+    "-",
+    { label: "Phóng to timeline", key: "⌘ cuộn", act: () => { S.mouse.panel = "timeline"; S.mouse.x = -1; zoomHovered(1); }, on: hasProj },
+    { label: "Thu nhỏ timeline", act: () => { S.mouse.panel = "timeline"; S.mouse.x = -1; zoomHovered(-1); }, on: hasProj },
+    "-",
+    { label: "Kích thước panel mặc định", act: () => { $("#splitV").dispatchEvent(new MouseEvent("dblclick")); $("#splitH").dispatchEvent(new MouseEvent("dblclick")); } },
+  ]},
+  { name: "Trợ giúp", items: [
+    { label: "Phím tắt", key: "?", act: () => $("#btnHelp").click() },
+    { label: "Kiểm tra cập nhật", act: () => $("#btnUpdCheck").click() },
+    { label: "Có gì mới", act: () => $("#btnUpdNotes").click() },
+    "-",
+    { label: "Xem log", act: () => $("#log").classList.toggle("hidden") },
+  ]},
+];
+S.menuOpen = -1;
+function buildMenubar() {
+  const bar = $("#menubar");
+  bar.innerHTML = MENUS.map((m, i) => `<div class="mtop" data-i="${i}"><button class="mbtn">${m.name}</button><div class="mdrop hidden"></div></div>`).join("");
+  bar.querySelectorAll(".mtop").forEach((top) => {
+    const i = +top.dataset.i;
+    top.querySelector(".mbtn").addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); openMenu(S.menuOpen === i ? -1 : i); });
+    top.addEventListener("mouseenter", () => { if (S.menuOpen >= 0 && S.menuOpen !== i) openMenu(i); });
+  });
+}
+function openMenu(i) {
+  S.menuOpen = i;
+  $$("#menubar .mtop").forEach((top) => {
+    const k = +top.dataset.i, drop = top.querySelector(".mdrop");
+    top.classList.toggle("open", k === i);
+    if (k !== i) { drop.classList.add("hidden"); return; }
+    drop.innerHTML = "";
+    MENUS[k].items.forEach((it) => {
+      if (it === "-") { drop.insertAdjacentHTML("beforeend", '<div class="msep"></div>'); return; }
+      const b = document.createElement("button");
+      b.className = "mitem";
+      const ok = !it.on || it.on();
+      b.disabled = !ok;
+      b.innerHTML = `<span>${it.label}</span><span class="mkey">${it.key ? kb(it.key) : ""}</span>`;
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      b.addEventListener("click", (e) => { e.stopPropagation(); openMenu(-1); if (ok) it.act(); });
+      drop.appendChild(b);
+    });
+    drop.classList.remove("hidden");
+  });
+}
+document.addEventListener("mousedown", (e) => { if (S.menuOpen >= 0 && !e.target.closest("#menubar")) openMenu(-1); });
+document.addEventListener("keydown", (e) => { if (S.menuOpen >= 0 && e.key === "Escape") { e.stopImmediatePropagation(); openMenu(-1); } }, true);
+buildMenubar();
 
 window.SubSyncMenu = {
   home: () => goHome(),
