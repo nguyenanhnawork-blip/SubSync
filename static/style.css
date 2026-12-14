@@ -219,3 +219,9 @@ body.resizing video{pointer-events:none}
 .mkey{color:var(--muted);font-size:11.5px;white-space:nowrap}
 .msep{height:1px;background:#262b38;margin:4px 6px}
 .setupopen .openprojrow{display:none}
+
+/* ---------- định dạng burn-in ---------- */
+.dlg .subopt{display:flex;align-items:center;gap:8px;margin:2px 0 8px 24px}
+.dlg .subopt label{color:var(--muted);flex:none}
+.dlg .subopt select{width:auto;flex:1;max-width:280px}
+.dlg .subopt.off{opacity:.45}

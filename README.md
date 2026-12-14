@@ -68,7 +68,10 @@ Project cũ vẫn còn trong "Mở gần đây".
 - **ProRes 4444 alpha .mov**: layer trong suốt đúng style card tối, dài bằng clip, frame-accurate. Đặt lên trên timeline FCP ở 00:00.
 - **FCPXML + card nền**: mỗi sub gồm 1 card PNG (nền tối bo góc) ở lane dưới và 1 Basic Title sửa được ở lane trên. Card nằm trong thư mục `*_card_cards`, đừng xoá hoặc di chuyển thư mục này. Card không tự co giãn khi sửa chữ trong FCP, sửa nhiều thì nên sửa trong app rồi xuất lại.
 - **FCPXML chỉ chữ**: Basic Title có đổ bóng, không có card.
-- **SRT** và **Burn-in MP4** (theo độ phân giải clip) để gửi khách duyệt.
+- **SRT**.
+- **Burn-in**: video có sub in sẵn, theo độ phân giải clip. Chọn định dạng ngay dưới ô Burn-in:
+  - **MP4 · H.264** / **MOV (QuickTime) · H.264**: file nhẹ, gửi khách duyệt.
+  - **MOV · ProRes 422 Proxy / LT / 422 / HQ**: dựng tiếp trong FCP/Premiere, tiếng PCM 24-bit.
 
 **Đổi font**: Style sub → sổ xuống chọn 1 trong 6 font đi kèm (Montserrat, Inter, Roboto, Open Sans, Source Sans 3, Fira Sans, đều có dấu tiếng Việt), hoặc **Font khác trong máy…** để chọn file .ttf/.otf. Khi dùng FCPXML, bấm **Cài vào máy** để chép font đi kèm vào ~/Library/Fonts (rồi khởi động lại FCP). App tự điền "Tên font / Kiểu chữ trong FCP"; nếu FCP hiện sai font thì sửa 2 ô này đúng như tên trong menu Font của FCP.
 

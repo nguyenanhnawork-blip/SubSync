@@ -293,7 +293,45 @@ def export_prores(cues, path, fps, W, H, duration, style=None, progress=None, lo
     return path
 
 
-def export_burnin(cues, clip, path, fps, W, H, duration, style=None, progress=None, log=print):
+# Định dạng file burn-in: (đuôi file, hậu tố tên file, codec, profile ProRes)
+BURNIN_FORMATS = {
+    "mp4_h264":          {"ext": ".mp4", "suffix": "",                 "codec": "h264",   "label": "MP4 · H.264"},
+    "mov_h264":          {"ext": ".mov", "suffix": "_H264",            "codec": "h264",   "label": "MOV · H.264"},
+    "mov_prores_proxy":  {"ext": ".mov", "suffix": "_ProRes422Proxy",  "codec": "prores", "profile": "proxy",    "label": "MOV · ProRes 422 Proxy"},
+    "mov_prores_lt":     {"ext": ".mov", "suffix": "_ProRes422LT",     "codec": "prores", "profile": "lt",       "label": "MOV · ProRes 422 LT"},
+    "mov_prores":        {"ext": ".mov", "suffix": "_ProRes422",       "codec": "prores", "profile": "standard", "label": "MOV · ProRes 422"},
+    "mov_prores_hq":     {"ext": ".mov", "suffix": "_ProRes422HQ",     "codec": "prores", "profile": "hq",       "label": "MOV · ProRes 422 HQ"},
+}
+DEFAULT_BURNIN = "mp4_h264"
+PRORES_KS_PROFILE = {"proxy": "0", "lt": "1", "standard": "2", "hq": "3"}
+
+
+def burnin_format(key: str | None) -> dict:
+    return BURNIN_FORMATS.get(key or "", BURNIN_FORMATS[DEFAULT_BURNIN])
+
+
+def _burnin_codec_args(fmt: dict, H: int, enc: str, hw: bool = True):
+    """(pixel format cuối filter, tham số video, tham số audio, tham số container)."""
+    if fmt["codec"] == "prores":
+        prof = fmt["profile"]
+        if hw and "prores_videotoolbox" in enc:
+            v = ["-c:v", "prores_videotoolbox", "-profile:v", prof]
+            pix = "p210le"
+        else:
+            v = ["-c:v", "prores_ks", "-profile:v", PRORES_KS_PROFILE[prof], "-vendor", "apl0"]
+            pix = "yuv422p10le"
+        return pix, v, ["-c:a", "pcm_s24le"], []
+    if hw and "h264_videotoolbox" in enc:
+        v = ["-c:v", "h264_videotoolbox", "-b:v", "16M" if H > 1200 else "10M", "-allow_sw", "1"]
+    else:
+        v = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+    if fmt["ext"] == ".mov":
+        v += ["-tag:v", "avc1"]
+    return "yuv420p", v, ["-c:a", "aac", "-b:a", "256k"], ["-movflags", "+faststart"]
+
+
+def export_burnin(cues, clip, path, fps, W, H, duration, style=None, progress=None, log=print, fmt_key=None):
+    fmt = burnin_format(fmt_key)
     total = int(round(duration * fps))
     q = quantize(cues, fps, total, style)
     tmp = tempfile.mkdtemp(prefix="subsync_")
@@ -301,16 +339,21 @@ def export_burnin(cues, clip, path, fps, W, H, duration, style=None, progress=No
         log(f"Vẽ {len(q)} sub {W}x{H}…")
         lst = _concat_list(q, total, fps, W, H, style, tmp)
         enc = encoders()
-        if "h264_videotoolbox" in enc:
-            venc = ["-c:v", "h264_videotoolbox", "-b:v", "16M" if H > 1200 else "10M", "-allow_sw", "1"]
-        else:
-            venc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
-        log("Encode MP4 burn-in…")
-        cmd = [ffmpeg_bin(), "-v", "error", "-y", "-i", clip, "-f", "concat", "-safe", "0", "-i", lst,
-               "-filter_complex", f"[1:v]fps={fps},format=rgba[s];[0:v][s]overlay=0:0:eof_action=pass:format=auto,format=yuv420p[v]",
-               "-map", "[v]", "-map", "0:a?", *venc, "-c:a", "aac", "-b:a", "256k",
-               "-movflags", "+faststart", path]
-        _run_ffmpeg(cmd, duration, progress)
+
+        def run(hw):
+            pix, venc, aenc, mux = _burnin_codec_args(fmt, H, enc, hw)
+            log(f"Encode burn-in {fmt['label']} ({venc[1]})…")
+            cmd = [ffmpeg_bin(), "-v", "error", "-y", "-i", clip, "-f", "concat", "-safe", "0", "-i", lst,
+                   "-filter_complex", f"[1:v]fps={fps},format=rgba[s];[0:v][s]overlay=0:0:eof_action=pass:format=auto,format={pix}[v]",
+                   "-map", "[v]", "-map", "0:a?", *venc, *aenc, *mux, path]
+            _run_ffmpeg(cmd, duration, progress)
+
+        try:
+            run(hw=True)
+        except RuntimeError as e:
+            # Encoder phần cứng có lúc từ chối (độ phân giải lạ, máy cũ): thử lại bằng encoder phần mềm.
+            log(f"Encoder phần cứng lỗi, chuyển sang phần mềm: {str(e).splitlines()[-1] if str(e) else e}")
+            run(hw=False)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return path

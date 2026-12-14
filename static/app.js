@@ -1006,6 +1006,8 @@ function loadProject(p) {
   $("#inLang").value = p.vo_lang || "auto";
   $("#alignNote").textContent = p.align_note || "";
   $("#outRes").value = `${p.out_w || 3840}x${p.out_h || 2160}`;
+  $("#burninFmt").value = p.burnin_fmt || LS.get("subsync.burninFmt") || "mp4_h264";
+  syncBurninOpt();
   $("#btnAlign").disabled = false;
   $("#btnReplace").disabled = false;
   $("#emptyHint").classList.add("hidden");
@@ -1296,8 +1298,16 @@ $("#btnExport").onclick = () => {
 function exportBody() {
   const [w, h] = $("#outRes").value.split("x").map(Number);
   return { kinds: $$("#exportDlg input[type=checkbox]:checked").map((c) => c.value), out_w: w, out_h: h,
-           name: $("#expName").value, dir: S.expDir || "" };
+           name: $("#expName").value, dir: S.expDir || "", burnin_fmt: $("#burninFmt").value };
 }
+function syncBurninOpt() {
+  const on = $('#exportDlg input[value="burnin"]').checked;
+  $("#burninOpt").classList.toggle("off", !on);
+  $("#burninFmt").disabled = !on;
+}
+$('#exportDlg input[value="burnin"]').addEventListener("change", syncBurninOpt);
+$("#burninFmt").addEventListener("change", () => { LS.set("subsync.burninFmt", $("#burninFmt").value); previewExport(); });
+syncBurninOpt();
 let expT = null;
 async function previewExport() {
   const r = await api("/api/export_preview", exportBody());

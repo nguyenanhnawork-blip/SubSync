@@ -286,7 +286,22 @@
   <label class="chk"><input type="checkbox" value="fcpxml_card" checked> FCPXML + card nền (chữ sửa được, card PNG nằm dưới)</label>
   <label class="chk"><input type="checkbox" value="fcpxml"> FCPXML chỉ chữ (Basic Title + đổ bóng)</label>
   <label class="chk"><input type="checkbox" value="srt" checked> SRT</label>
-  <label class="chk"><input type="checkbox" value="burnin"> Burn-in MP4 preview (theo độ phân giải clip)</label>
+  <label class="chk"><input type="checkbox" value="burnin"> Burn-in: video có sub in sẵn (theo độ phân giải clip)</label>
+  <div class="subopt" id="burninOpt">
+    <label for="burninFmt">Định dạng</label>
+    <select id="burninFmt">
+      <optgroup label="H.264 (file nhẹ, gửi khách duyệt)">
+        <option value="mp4_h264">MP4 · H.264</option>
+        <option value="mov_h264">MOV (QuickTime) · H.264</option>
+      </optgroup>
+      <optgroup label="ProRes 422 (dựng tiếp trong FCP / Premiere)">
+        <option value="mov_prores_proxy">MOV · ProRes 422 Proxy</option>
+        <option value="mov_prores_lt">MOV · ProRes 422 LT</option>
+        <option value="mov_prores">MOV · ProRes 422</option>
+        <option value="mov_prores_hq">MOV · ProRes 422 HQ</option>
+      </optgroup>
+    </select>
+  </div>
   <div class="row"><label>Độ phân giải layer</label>
     <select id="outRes"><option value="3840x2160">3840×2160 (4K UHD)</option><option value="1920x1080">1920×1080</option></select>
   </div>

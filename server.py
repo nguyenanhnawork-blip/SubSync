@@ -18,7 +18,7 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 from engine import asr
 from engine.resync import anchors, remap
 from engine.align import align, cues_from_words, guess_lang
-from engine.exporters import export_burnin, export_fcpxml, export_prores, export_srt
+from engine.exporters import BURNIN_FORMATS, burnin_format, export_burnin, export_fcpxml, export_prores, export_srt
 from engine.media import ffmpeg_bin, make_thumbs, probe, waveform
 from engine.render import BUNDLED, DEFAULT_STYLE, bundled_files, font_file, font_names, font_weights, merged
 from engine.script import read_paragraphs
@@ -353,7 +353,7 @@ def replace_clip():
     if os.path.abspath(clip) == os.path.abspath(old_p["clip"]):
         return jsonify(ok=False, error="Đây là clip đang mở.")
     d = proj_dir_for(clip)
-    keep = ("style", "script", "source", "vo_lang", "out_w", "out_h", "export_name", "export_dir")
+    keep = ("style", "script", "source", "vo_lang", "out_w", "out_h", "export_name", "export_dir", "burnin_fmt")
     p = {k: json.loads(json.dumps(old_p.get(k))) for k in keep if k in old_p}
     p.update(clip=clip, cues=json.loads(json.dumps(old_p.get("cues", []))), replaced_from=old_p["clip"])
     p["info"] = probe(clip)
@@ -561,8 +561,9 @@ def export_targets(p, body):
     name = BAD_CHARS.sub("_", (body.get("name") or "").strip()).strip(" .") or f"{stem}_SUB"
     out_dir = os.path.expanduser((body.get("dir") or "").strip()) or os.path.join(os.path.dirname(p["clip"]), f"{stem}_SUB")
     W, H = int(body.get("out_w", p.get("out_w", 3840))), int(body.get("out_h", p.get("out_h", 2160)))
+    bf = burnin_format(body.get("burnin_fmt", p.get("burnin_fmt")))
     files = {"prores": f"{name}_ProRes4444_{W}x{H}.mov", "fcpxml_card": f"{name}_card.fcpxml",
-             "fcpxml": f"{name}.fcpxml", "srt": f"{name}.srt", "burnin": f"{name}_burnin.mp4"}
+             "fcpxml": f"{name}.fcpxml", "srt": f"{name}.srt", "burnin": f"{name}_burnin{bf['suffix']}{bf['ext']}"}
     return name, out_dir, W, H, {k: os.path.join(out_dir, v) for k, v in files.items()}
 
 
@@ -588,6 +589,8 @@ def export():
     name, out_dir, W, H, targets = export_targets(p, body)
     p["out_w"], p["out_h"] = W, H
     p["export_name"], p["export_dir"] = body.get("name", ""), body.get("dir", "")
+    if body.get("burnin_fmt") in BURNIN_FORMATS:
+        p["burnin_fmt"] = body["burnin_fmt"]
     save_project()
     info = p["info"]
     fps, dur = info["fps"] or 25.0, info["duration"]
@@ -612,7 +615,8 @@ def export():
                 outs.append(export_prores(cues, path, fps, W, H, dur, style, prog, log))
             elif k == "burnin":
                 bw, bh = info["width"] or W, info["height"] or H
-                outs.append(export_burnin(cues, p["clip"], path, fps, bw, bh, dur, style, prog, log))
+                outs.append(export_burnin(cues, p["clip"], path, fps, bw, bh, dur, style, prog, log,
+                                         fmt_key=p.get("burnin_fmt")))
             log("Đã xuất: " + outs[-1])
             JOB["progress"] = (i + 1) / n
         return {"outputs": outs, "dir": out_dir}
