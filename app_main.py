@@ -107,12 +107,18 @@ def main():
             MenuSeparator(),
             MenuAction("Thay clip, giữ sub…", js("replace")),
             MenuAction("Xuất file…", js("export")),
+            MenuSeparator(),
+            MenuAction("Xuất bảng dịch (.csv)…", js("exportTranslation")),
+            MenuAction("Nhập bảng dịch…", js("importTranslation")),
         ]),
         Menu("Sửa", [
             MenuAction("Hoàn tác  (Ctrl Z)", js("undo")),
             MenuAction("Làm lại  (Ctrl ⇧ Z)", js("redo")),
             MenuSeparator(),
             MenuAction("Tìm sub…", js("find")),
+            MenuSeparator(),
+            MenuAction("Toggle ENG / VIE (sub 2 ngôn ngữ)", js("dual")),
+            MenuAction("Ép mọi sub về 1 dòng", js("oneLine")),
         ]),
         Menu("Xem", [
             MenuAction("Phóng to khung xem  (2)", js("zoomIn")),
@@ -124,6 +130,10 @@ def main():
         ]),
         Menu("Trợ giúp", [
             MenuAction("Phím tắt  (?)", js("help")),
+            MenuAction("Kiểm tra cập nhật…", js("checkUpdate")),
+            MenuAction("Có gì mới", js("whatsNew")),
+            MenuSeparator(),
+            MenuAction("Xem log", js("log")),
         ]),
     ]
 

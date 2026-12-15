@@ -2,6 +2,10 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.6.1
+- Menu **Trợ giúp** trên thanh menu của Mac có thêm **Kiểm tra cập nhật…**, **Có gì mới** và **Xem log**.
+- Thanh menu của Mac cũng có thêm: Tệp → Xuất / Nhập bảng dịch; Sửa → Toggle ENG / VIE, Ép mọi sub về 1 dòng.
+
 ## 1.6.0
 - **Sub 2 ngôn ngữ, toggle ENG / VIE**: dải mỏng trên timeline cho biết đoạn nào hiện sub tiếng Anh (**ENG**, mặc định) và đoạn nào bật sang sub tiếng Việt (**VIE**). Kéo trên dải để bật khúc VIE, kéo 2 mép để chỉnh (mép tự hít vào mép sub), double-click khúc để tắt. Sub tự đổi theo dải. Chọn sub rồi bấm **T** để đổi riêng sub đó.
 - Giọng đọc **Song ngữ**: app tự nhận ai đang nói tiếng gì và tự bật khúc VIE ở đoạn người nước ngoài nói (tiếng Anh/Trung).

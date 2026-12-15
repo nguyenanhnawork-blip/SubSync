@@ -1799,6 +1799,13 @@ window.SubSyncMenu = {
   fit: () => resetView(),
   tabSubs: () => showTab("subs"), tabStyle: () => showTab("style"),
   help: () => $("#btnHelp").click(),
+  checkUpdate: () => $("#btnUpdCheck").click(),
+  whatsNew: () => $("#btnUpdNotes").click(),
+  log: () => $("#log").classList.toggle("hidden"),
+  exportTranslation: () => exportTranslation(),
+  importTranslation: () => importTranslation(),
+  dual: () => S.project && setDual(!isDual()),
+  oneLine: () => oneLine(),
 };
 initFonts();
 loadRecent();
