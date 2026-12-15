@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import platform
 import subprocess
 from typing import Callable, Optional
@@ -79,4 +80,109 @@ def transcribe(wav: str, cache_json: str, language: Optional[str] = None,
     with open(cache_json, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
     log(f"Xong: {len(segs)} đoạn, {len(words)} từ, ngôn ngữ '{detected}'.")
+    return data
+
+
+# ---------------- clip nhiều ngôn ngữ (vd: người Việt + người Trung) ----------------
+# Câu Whisper hay "bịa" ra ở đoạn chỉ có nhạc / im lặng
+HALLUCINATION = re.compile(
+    r"subscribe|đăng ký kênh|ghiền mì gõ|like và share|cảm ơn các bạn đã (theo dõi|xem)|"
+    r"thanks for watching|please subscribe|字幕|订阅|請不吝點贊|by amara", re.I)
+
+
+def _is_noise(seg) -> bool:
+    txt = (seg.get("text") or "").strip()
+    if not txt or HALLUCINATION.search(txt):
+        return True
+    return float(seg.get("no_speech_prob", 0)) > 0.6 and float(seg.get("avg_logprob", 0)) < -0.8
+def _lang_probs(model, chunk, langs):
+    """Xác suất từng ngôn ngữ trong `langs` cho 1 đoạn audio (numpy float32, 16 kHz)."""
+    import mlx.core as mx
+    from mlx_whisper.audio import log_mel_spectrogram, pad_or_trim, N_SAMPLES
+    from mlx_whisper.decoding import detect_language
+    mel = log_mel_spectrogram(pad_or_trim(mx.array(chunk), N_SAMPLES), n_mels=model.dims.n_mels)
+    _, probs = detect_language(model, mel)
+    p = probs[0] if isinstance(probs, list) else probs
+    sub = {l: float(p.get(l, 0.0)) for l in langs}
+    tot = sum(sub.values()) or 1.0
+    return {l: v / tot for l, v in sub.items()}
+
+
+def transcribe_mixed(wav: str, cache_json: str, langs=("vi", "zh"),
+                     log: Callable[[str], None] = print, progress: Callable[[float], None] | None = None) -> dict:
+    """Nghe clip có nhiều ngôn ngữ: chia đoạn, nhận ngôn ngữ từng đoạn, rồi transcript
+    mỗi khối cùng ngôn ngữ bằng đúng ngôn ngữ đó. Mỗi từ có thêm khoá "lang".
+    Trả về {"language": "mixed", "langs": [...], "blocks": [{s,e,lang,p}], "words": [...]}."""
+    langs = list(langs)
+    if os.path.exists(cache_json):
+        with open(cache_json, encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("language") == "mixed" and data.get("langs") == langs:
+            log("Dùng lại transcript song ngữ đã lưu.")
+            return data
+    if not _is_apple_silicon():
+        raise RuntimeError("Nhận nhiều ngôn ngữ trong 1 clip hiện chỉ chạy trên Mac chip Apple.")
+    import mlx.core as mx
+    import mlx_whisper
+    from mlx_whisper.audio import load_audio, SAMPLE_RATE
+    from mlx_whisper.transcribe import ModelHolder
+
+    prog = progress or (lambda x: None)
+    audio = load_audio(wav)
+    dur = len(audio) / SAMPLE_RATE
+    log("Bước 1/3: tìm các đoạn có lời…")
+    seg_res = mlx_whisper.transcribe(wav, path_or_hf_repo=MODEL_TRANSCRIBE_MLX, language=langs[0],
+                                     condition_on_previous_text=False, verbose=None)
+    segs = [(float(s["start"]), float(s["end"])) for s in seg_res.get("segments", [])
+            if s["end"] > s["start"] and not _is_noise(s)]
+    prog(0.3)
+
+    log(f"Bước 2/3: nhận ngôn ngữ {len(segs)} đoạn ({' / '.join(langs)})…")
+    model = ModelHolder.get_model(MODEL_TRANSCRIBE_MLX, mx.float16)
+    labeled = []
+    for k, (s, e) in enumerate(segs):
+        a, b = int(s * SAMPLE_RATE), int(e * SAMPLE_RATE)
+        pr = _lang_probs(model, audio[a:b], langs)
+        best = max(pr, key=pr.get)
+        labeled.append({"s": s, "e": e, "lang": best, "p": round(pr[best], 3)})
+        prog(0.3 + 0.2 * (k + 1) / max(1, len(segs)))
+    # đoạn ngắn/không chắc: theo ngôn ngữ của đoạn kề nếu 2 bên giống nhau
+    for k in range(1, len(labeled) - 1):
+        L, M, R = labeled[k - 1], labeled[k], labeled[k + 1]
+        if L["lang"] == R["lang"] != M["lang"] and (M["p"] < 0.75 or M["e"] - M["s"] < 1.5):
+            M["lang"], M["p"] = L["lang"], 0.5
+    # gộp đoạn liền nhau cùng ngôn ngữ thành khối
+    blocks = []
+    for x in labeled:
+        if blocks and blocks[-1]["lang"] == x["lang"] and x["s"] - blocks[-1]["e"] < 3.0:
+            blocks[-1]["e"] = x["e"]
+            blocks[-1]["p"] = min(blocks[-1]["p"], x["p"])
+        else:
+            blocks.append(dict(x))
+    log("Khối ngôn ngữ: " + ", ".join(f"{b['s']:.0f}-{b['e']:.0f}s {b['lang']}" for b in blocks))
+
+    log(f"Bước 3/3: transcript {len(blocks)} khối theo đúng ngôn ngữ…")
+    words = []
+    for k, b in enumerate(blocks):
+        s0 = max(0.0, b["s"] - 0.3)
+        e0 = min(dur, b["e"] + 0.3)
+        chunk = audio[int(s0 * SAMPLE_RATE):int(e0 * SAMPLE_RATE)]
+        res = mlx_whisper.transcribe(chunk, path_or_hf_repo=MODEL_TRANSCRIBE_MLX, language=b["lang"],
+                                     word_timestamps=True, condition_on_previous_text=False, verbose=None)
+        for sg in res.get("segments", []):
+            if _is_noise(sg):
+                continue
+            for w in sg.get("words", []) or []:
+                ws, we = float(w["start"]) + s0, float(w["end"]) + s0
+                mid = (ws + we) / 2
+                if mid < b["s"] - 0.05 or mid > b["e"] + 0.05:   # từ lẫn từ khối bên cạnh
+                    continue
+                words.append({"s": ws, "e": we, "w": w["word"].strip(), "lang": b["lang"],
+                              "p": round(float(w.get("probability", 1.0)), 3)})
+        prog(0.5 + 0.5 * (k + 1) / len(blocks))
+    words.sort(key=lambda w: w["s"])
+    data = {"language": "mixed", "langs": langs, "task": "transcribe", "blocks": blocks, "words": words}
+    with open(cache_json, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    log(f"Xong: {len(blocks)} khối, {len(words)} từ.")
     return data

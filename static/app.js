@@ -31,8 +31,13 @@ function status(text, prog) {
   $("#statusText").textContent = text;
   if (prog !== undefined) $("#progress").style.width = `${Math.round(prog * 100)}%`;
 }
+const snapState = () => JSON.stringify({ c: S.cues, r: S.regions || [] });
+function restoreState(j) {
+  const o = JSON.parse(j);
+  if (Array.isArray(o)) S.cues = o; else { S.cues = o.c; S.regions = o.r || []; }
+}
 function pushUndo() {
-  S.undo.push(JSON.stringify(S.cues));
+  S.undo.push(snapState());
   if (S.undo.length > 200) S.undo.shift();
   S.redo = [];
 }
@@ -41,11 +46,11 @@ function scheduleSave() {
   clearTimeout(saveT);
   $("#savedTag").textContent = "● Đang lưu…"; $("#savedTag").classList.remove("hidden", "ok");
   saveT = setTimeout(async () => {
-    await api("/api/save", { cues: S.cues, style: S.style });
+    await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] });
     $("#savedTag").textContent = "● Đã lưu"; $("#savedTag").classList.add("ok");
   }, 600);
 }
-function changed() { renderList(); draw(); updateOverlay(true); scheduleSave(); }
+function changed() { if (isDual()) applyRegions(); renderList(); draw(); updateOverlay(true); scheduleSave(); }
 
 // ---------- font & wrap (giống engine/render.py) ----------
 const mctx = document.createElement("canvas").getContext("2d");
@@ -375,7 +380,9 @@ function renderList() {
     row.dataset.i = i;
     const low = c.conf !== undefined && c.conf < 0.45;
     if (low) warn++;
-    row.innerHTML = `<div class="num">${i + 1}</div><div class="tcs">${tc(c.start)} → ${tc(c.end)}
+    const k = laneOf(c);
+    const trk = isDual() ? `<button class="trk t${k}" title="Đổi track (T)">${trackLabel(c)}</button>` : "";
+    row.innerHTML = `<div class="num">${i + 1}${trk}</div><div class="tcs">${tc(c.start)} → ${tc(c.end)}
       <span>${(c.end - c.start).toFixed(1)}s</span>${low ? '<span class="warn">● khớp kém</span>' : ""}${hasOverride(c) ? '<span class="ovtag">◆ riêng</span>' : ""}</div>`;
     if (i === S.sel) {
       row.appendChild(makeEditor(c));
@@ -385,6 +392,13 @@ function renderList() {
       d.className = "txt"; d.innerHTML = richHtml(c.text, true);
       row.appendChild(d);
     }
+    if (c.src && c.src.trim() !== plainOf(c.text).trim()) {
+      const o = document.createElement("div");
+      o.className = "src"; o.textContent = c.src; o.title = "Lời gốc (giọng nói)";
+      row.appendChild(o);
+    }
+    const tb = row.querySelector(".trk");
+    if (tb) tb.addEventListener("mousedown", (e) => { e.stopPropagation(); e.preventDefault(); cycleTrack(i); });
     row.addEventListener("mousedown", () => select(i, true));
     list.appendChild(row);
   });
@@ -520,6 +534,144 @@ function select(i, seek) {
   draw();
 }
 
+// ---------- sub song ngữ: dải toggle ENG / VIE trên timeline ----------
+// Dải mỏng phía trên hàng sub cho biết đoạn nào hiện sub tiếng Anh (ENG, mặc định) và đoạn nào
+// bật sang sub tiếng Việt (VIE, thường là khúc người nước ngoài nói). Sub tự theo dải.
+const DUAL_TRACKS = [{ id: "en", label: "ENG" }, { id: "vi", label: "VIE" }];
+const TRACK_COLORS = [
+  { fill: "#1d3354", line: "#3a6bb0", num: "#7fa6d9" },
+  { fill: "#163b30", line: "#2f9b78", num: "#6fd0ad" },
+];
+const STRIP_H = 24, STRIP_GAP = 4;
+S.regions = [];
+const isDual = () => !!(S.tracks && S.tracks.length > 1);
+function laneOf(c) {
+  if (!isDual()) return 0;
+  const k = S.tracks.findIndex((t) => t.id === c.track);
+  return k < 0 ? 0 : k;
+}
+function laneGeom() {                       // hàng sub (nằm dưới dải VIE/ENG khi bật)
+  const o = isDual() ? STRIP_H + STRIP_GAP : 0;
+  return { y: TRACK_Y + o, h: Math.max(20, TRACK_H - o) };
+}
+function laneAt(y) { const g = laneGeom(); return y >= g.y && y <= g.y + g.h ? 0 : -1; }
+const inStrip = (y) => isDual() && y >= TRACK_Y - 2 && y < TRACK_Y + STRIP_H + STRIP_GAP / 2;
+const trackOf = (c) => (isDual() ? (S.tracks[laneOf(c)] || S.tracks[0]).id : undefined);
+const trackLabel = (c) => (isDual() ? (S.tracks[laneOf(c)] || S.tracks[0]).label : "");
+const regionAt = (t) => S.regions.findIndex((r) => t >= r.s && t <= r.e);
+const subLangAt = (t) => (regionAt(t) >= 0 ? "VIE" : "ENG");
+function applyRegions() {
+  if (!isDual()) return;
+  S.cues.forEach((c) => { c.track = regionAt((c.start + c.end) / 2) >= 0 ? S.tracks[1].id : S.tracks[0].id; });
+}
+function normRegions(join = 0.05) {
+  S.regions.sort((a, b) => a.s - b.s);
+  const out = [];
+  for (const r of S.regions) {
+    const last = out[out.length - 1];
+    if (last && r.s - last.e <= join) last.e = Math.max(last.e, r.e);
+    else out.push({ ...r });
+  }
+  S.regions = out.filter((r) => r.e - r.s >= 0.2).map((r) => ({ ...r, s: snap(r.s), e: snap(r.e) }));
+}
+function flipCueRegion(i) {                 // đổi ENG ⇄ VIE đúng bằng thời gian của 1 sub
+  const c = S.cues[i], k = regionAt((c.start + c.end) / 2);
+  if (k >= 0) {
+    const r = S.regions[k], parts = [];
+    if (c.start - r.s > 0.2) parts.push({ ...r, e: c.start });
+    if (r.e - c.end > 0.2) parts.push({ ...r, s: c.end });
+    S.regions.splice(k, 1, ...parts);
+  } else {
+    S.regions.push({ s: c.start, e: c.end, lang: "en" });
+    normRegions(1.0);
+  }
+}
+function cycleTrack(i = S.sel) {
+  if (i < 0 || !isDual()) return;
+  pushUndo();
+  flipCueRegion(i);
+  changed();
+  const c = S.cues[i];
+  status(`Sub #${i + 1} → ${subLangAt((c.start + c.end) / 2)}`);
+}
+function setDual(on) {
+  if (on === isDual()) return;
+  pushUndo();
+  if (on) {
+    S.tracks = DUAL_TRACKS.map((t) => ({ ...t }));
+    status("Bật toggle ENG / VIE: kéo trên dải để bật VIE cho khúc cần sub tiếng Việt, còn lại là ENG.");
+  } else {
+    if (S.regions.length && !confirm(`Đang có ${S.regions.length} khúc VIE. Tắt toggle thì mọi sub về 1 loại (khúc vẫn được giữ nếu bật lại). Tiếp tục?`)) { S.undo.pop(); return; }
+    S.tracks = null;
+    status("Đã tắt toggle ENG / VIE.");
+  }
+  syncDualBtn();
+  resizeCanvas(); changed();
+}
+function syncDualBtn() {
+  const b = $("#btnDual");
+  if (b) { b.classList.toggle("on", isDual()); b.innerHTML = isDual() ? "ENG ⇄ VIE <b>BẬT</b>" : "ENG ⇄ VIE"; }
+}
+function snapEdge(t) {                      // mép khúc tự hít vào mép sub gần nhất (8px)
+  let best = snap(t), bd = 8;
+  for (const c of S.cues) for (const v of [c.start, c.end]) {
+    const d = Math.abs(t2x(v) - t2x(t));
+    if (d < bd) { bd = d; best = v; }
+  }
+  return best;
+}
+function hitStrip(x, y) {
+  if (!inStrip(y)) return null;
+  for (let k = 0; k < S.regions.length; k++) {
+    const r = S.regions[k], x0 = t2x(r.s), x1 = t2x(r.e);
+    if (Math.abs(x - x0) <= 6) return { r: k, mode: "rin" };
+    if (Math.abs(x - x1) <= 6) return { r: k, mode: "rout" };
+    if (x > x0 && x < x1) return { r: k, mode: "rbody" };
+  }
+  return { mode: "rempty" };
+}
+function stripDrag(d, x) {
+  if (!d.moved && Math.abs(x - d.x0) < 4) return;
+  d.moved = true;
+  const t = Math.max(0, Math.min(S.dur || 1e9, snapEdge(x2t(x))));
+  if (d.mode === "rnew") {
+    if (d.r === undefined) { S.regions.push({ s: d.t0, e: d.t0, lang: "en" }); d.r = S.regions.length - 1; }
+    const r = S.regions[d.r];
+    r.s = Math.min(d.t0, t); r.e = Math.max(d.t0, t);
+  } else if (d.mode === "rin" || d.mode === "rout") {
+    const r = S.regions[d.r], prev = S.regions[d.r - 1], next = S.regions[d.r + 1];
+    if (d.mode === "rin") r.s = Math.max(prev ? prev.e : 0, Math.min(r.e - 0.2, t));
+    else r.e = Math.min(next ? next.s : S.dur || 1e9, Math.max(r.s + 0.2, t));
+  }
+  applyRegions(); draw(); updateOverlay(true);
+}
+function drawStrip(W) {
+  const y = TRACK_Y, h = STRIP_H;
+  ctx.fillStyle = "#101a2c"; ctx.fillRect(0, y, W, h);           // nền = ENG (mặc định)
+  ctx.font = "600 10.5px -apple-system, Inter, sans-serif"; ctx.textBaseline = "middle";
+  // nhãn ENG ở các khoảng giữa khúc VIE
+  const edges = [0, ...S.regions.flatMap((r) => [r.s, r.e]), S.dur || x2t(W)];
+  for (let k = 0; k < edges.length; k += 2) {
+    const x0 = Math.max(0, t2x(edges[k])), x1 = Math.min(W, t2x(edges[k + 1]));
+    if (x1 - x0 < 34) continue;
+    ctx.fillStyle = "#6f8fc0";
+    ctx.fillText("ENG", x0 + 8, y + h / 2 + 1);
+  }
+  S.regions.forEach((r, k) => {
+    const x0 = t2x(r.s), x1 = t2x(r.e);
+    if (x1 < 0 || x0 > W) return;
+    const sel = k === S.selRegion;
+    rr(x0, y + 1, Math.max(3, x1 - x0), h - 2, 5);
+    ctx.fillStyle = sel ? "#2c8c6b" : "#1f6f55"; ctx.fill();
+    ctx.lineWidth = sel ? 2 : 1; ctx.strokeStyle = sel ? "#f4c430" : "#46c79a"; ctx.stroke();
+    ctx.fillStyle = "#e9fff6";
+    if (x1 - x0 > 30) { ctx.save(); ctx.beginPath(); ctx.rect(x0, y, x1 - x0, h); ctx.clip();
+      ctx.fillText("VIE", Math.max(x0, 0) + 8, y + h / 2 + 1); ctx.restore(); }
+    ctx.fillStyle = "#46c79a"; ctx.fillRect(x0, y + 4, 2, h - 8); ctx.fillRect(x1 - 2, y + 4, 2, h - 8);  // tay nắm mép
+  });
+  ctx.textBaseline = "alphabetic";
+}
+
 // ---------- timeline ----------
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
@@ -574,28 +726,38 @@ function draw() {
   }
   // end of clip
   if (S.dur) { const xe = t2x(S.dur); if (xe < W) { ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(xe, 0, W - xe, H); } }
+  // dải toggle VIE / ENG
+  if (isDual()) drawStrip(W);
   // cues
   ctx.font = "12px -apple-system, Inter, sans-serif";
   S.cues.forEach((c, i) => {
     const x0 = t2x(c.start), x1 = t2x(c.end);
     if (x1 < 0 || x0 > W) return;
+    const k = laneOf(c), g = laneGeom(k), col = TRACK_COLORS[k % TRACK_COLORS.length];
+    const TY = g.y, TH = g.h;
     const sel = i === S.sel, low = c.conf !== undefined && c.conf < 0.45;
-    rr(x0 + 0.5, TRACK_Y, Math.max(2, x1 - x0 - 1), TRACK_H, 5);
+    rr(x0 + 0.5, TY, Math.max(2, x1 - x0 - 1), TH, 5);
     const ovr = hasOverride(c);
-    if (S.matches.includes(i) && !sel) { ctx.save(); rr(x0 - 1.5, TRACK_Y - 1.5, Math.max(2, x1 - x0 + 2), TRACK_H + 3, 6); ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore(); rr(x0 + 0.5, TRACK_Y, Math.max(2, x1 - x0 - 1), TRACK_H, 5); }
-    ctx.fillStyle = sel ? (ovr ? "#45254f" : "#3b3210") : ovr ? "#3a2152" : "#1d3354"; ctx.fill();
+    if (S.matches.includes(i) && !sel) { ctx.save(); rr(x0 - 1.5, TY - 1.5, Math.max(2, x1 - x0 + 2), TH + 3, 6); ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore(); rr(x0 + 0.5, TY, Math.max(2, x1 - x0 - 1), TH, 5); }
+    ctx.fillStyle = sel ? (ovr ? "#45254f" : "#3b3210") : ovr ? "#3a2152" : col.fill; ctx.fill();
     ctx.lineWidth = sel ? 2 : 1;
-    ctx.strokeStyle = sel ? "#f4c430" : low ? "#ff9d3a" : ovr ? "#b072ff" : "#3a6bb0"; ctx.stroke();
-    ctx.save(); ctx.beginPath(); ctx.rect(x0 + 4, TRACK_Y, Math.max(0, x1 - x0 - 8), TRACK_H); ctx.clip();
-    ctx.fillStyle = sel ? "#f4c430" : ovr ? "#c9a2ff" : "#7fa6d9"; ctx.fillText(String(i + 1) + (ovr ? " ◆" : ""), x0 + 6, TRACK_Y + 15);
+    ctx.strokeStyle = sel ? "#f4c430" : low ? "#ff9d3a" : ovr ? "#b072ff" : col.line; ctx.stroke();
+    ctx.save(); ctx.beginPath(); ctx.rect(x0 + 4, TY, Math.max(0, x1 - x0 - 8), TH); ctx.clip();
+    const numTxt = String(i + 1) + (ovr ? " ◆" : "");
+    ctx.fillStyle = sel ? "#f4c430" : ovr ? "#c9a2ff" : col.num; ctx.fillText(numTxt, x0 + 6, TY + 15);
     ctx.fillStyle = "#dfe6f3";
-    const words = plainOf(c.text).replace(/\n/g, " ").split(" "); let line = "", y = TRACK_Y + 31;
-    for (const w of words) {
-      const t = line ? line + " " + w : w;
-      if (ctx.measureText(t).width > x1 - x0 - 12 && line) { ctx.fillText(line, x0 + 6, y); y += 15; line = w; if (y > TRACK_Y + TRACK_H) break; }
-      else line = t;
+    const words = plainOf(c.text).replace(/\n/g, " ").split(" ");
+    if (TH < 38) {                       // track thấp: chữ nằm cùng dòng với số thứ tự
+      ctx.fillText(words.join(" "), x0 + 12 + ctx.measureText(numTxt).width, TY + 15);
+    } else {
+      let line = "", y = TY + 31;
+      for (const w of words) {
+        const t = line ? line + " " + w : w;
+        if (ctx.measureText(t).width > x1 - x0 - 12 && line) { ctx.fillText(line, x0 + 6, y); y += 15; line = w; if (y > TY + TH) break; }
+        else line = t;
+      }
+      if (y <= TY + TH) ctx.fillText(line, x0 + 6, y);
     }
-    if (y <= TRACK_Y + TRACK_H) ctx.fillText(line, x0 + 6, y);
     ctx.restore();
   });
   // playhead
@@ -639,9 +801,11 @@ function drawThumbs(W) {
 }
 
 function hit(x, y) {
-  if (y < TRACK_Y || y > TRACK_Y + TRACK_H) return null;
+  const lane = laneAt(y);
+  if (lane < 0) return null;
   // 1) sub chứa đúng vị trí chuột: chỉ bắt mép NẰM BÊN TRONG sub đó, không lấn sang sub bên cạnh
   for (let i = 0; i < S.cues.length; i++) {
+    if (laneOf(S.cues[i]) !== lane) continue;
     const x0 = t2x(S.cues[i].start), x1 = t2x(S.cues[i].end);
     if (x >= x0 && x <= x1) {
       const edge = Math.max(2, Math.min(8, (x1 - x0) / 4));
@@ -653,6 +817,7 @@ function hit(x, y) {
   // 2) đang ở khoảng trống: bắt mép gần nhất trong 6px
   let best = null;
   S.cues.forEach((c, i) => {
+    if (laneOf(c) !== lane) return;
     for (const [mode, t] of [["in", c.start], ["out", c.end]]) {
       const d = Math.abs(x - t2x(t));
       if (d <= 6 && (!best || d < best.d)) best = { i, mode, d };
@@ -662,6 +827,8 @@ function hit(x, y) {
 }
 canvas.addEventListener("mousemove", (e) => {
   if (S.drag) return;
+  const hs = hitStrip(e.offsetX, e.offsetY);
+  if (hs) { canvas.style.cursor = hs.mode === "rempty" ? "crosshair" : hs.mode === "rbody" ? "pointer" : "ew-resize"; return; }
   const h = hit(e.offsetX, e.offsetY);
   canvas.style.cursor = h ? (h.mode === "move" ? "grab" : "ew-resize") : "default";
 });
@@ -674,7 +841,17 @@ canvas.addEventListener("mousedown", (e) => {
     return;
   }
   if (e.button !== 0) return;
-  const x = e.offsetX, y = e.offsetY, h = hit(x, y);
+  const x = e.offsetX, y = e.offsetY;
+  const hs = hitStrip(x, y);
+  if (hs) {
+    pushUndo();
+    S.selRegion = hs.r ?? -1;
+    S.drag = hs.mode === "rempty" ? { mode: "rnew", t0: snapEdge(x2t(x)), x0: x, moved: false }
+                                  : { mode: hs.mode === "rbody" ? "rbody" : hs.mode, r: hs.r, x0: x, moved: false };
+    if (hs.mode === "rbody") video.currentTime = Math.max(0, Math.min(S.dur, x2t(x)));
+    draw(); e.preventDefault(); return;
+  }
+  const h = hit(x, y);
   if (h) {
     pushUndo();
     const c = S.cues[h.i];
@@ -699,6 +876,7 @@ window.addEventListener("mousemove", (e) => {
     draw(); return;
   }
   if (d.mode === "scrub") { video.currentTime = Math.max(0, Math.min(S.dur, x2t(x))); draw(); return; }
+  if (d.mode[0] === "r") { stripDrag(d, x); return; }
   const c = S.cues[d.i], prev = S.cues[d.i - 1], next = S.cues[d.i + 1];
   if (!d.moved && Math.abs(x - d.x0) < 4) return; // chống lỡ tay: phải kéo quá 4px mới tính
   const dt = (x - d.x0) / S.pxPerSec, minD = 2 / S.fps;
@@ -727,10 +905,33 @@ window.addEventListener("mouseup", () => {
   S.drag = null;
   if (!d) return;
   if (d.mode === "pan") { canvas.style.cursor = "default"; return; }
+  if (d.mode[0] === "r") {
+    if (!d.moved || d.mode === "rbody") { S.undo.pop(); return; }
+    normRegions(); S.selRegion = -1; changed();
+    status(`Có ${S.regions.length} khúc VIE, còn lại là ENG.`);
+    return;
+  }
   if (d.mode !== "scrub") { if (!d.moved) S.undo.pop(); else changed(); }
 });
 canvas.addEventListener("auxclick", (e) => { if (e.button === 1) e.preventDefault(); });
-canvas.addEventListener("dblclick", (e) => { if (!hit(e.offsetX, e.offsetY)) addCue(x2t(e.offsetX)); });
+canvas.addEventListener("dblclick", (e) => {
+  const hs = hitStrip(e.offsetX, e.offsetY);
+  if (hs) {
+    const t = x2t(e.offsetX);
+    pushUndo();
+    if (hs.mode === "rbody") { S.regions.splice(hs.r, 1); status("Đã tắt khúc VIE: sub trong khúc về ENG."); }
+    else if (hs.mode === "rempty") {
+      const i = activeIndex(t);
+      if (i >= 0) flipCueRegion(i);
+      else { S.regions.push({ s: Math.max(0, t - 1.5), e: Math.min(S.dur, t + 1.5), lang: "en" }); normRegions(); }
+      status("Đã bật khúc VIE: kéo 2 mép để chỉnh.");
+    } else { S.undo.pop(); return; }
+    S.selRegion = -1; changed(); return;
+  }
+  if (hit(e.offsetX, e.offsetY)) return;
+  if (laneAt(e.offsetY) < 0) return;
+  addCue(x2t(e.offsetX));
+});
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
   if (e.ctrlKey || e.metaKey) {
@@ -757,14 +958,17 @@ function insertSorted(c) {
   S.cues.sort((a, b) => a.start - b.start);
   return S.cues.indexOf(c);
 }
-function addCue(t) {
+function addCue(t, track) {
   t = snap(t ?? video.currentTime);
+  if (isDual()) track = regionAt(t + 0.5) >= 0 ? S.tracks[1].id : S.tracks[0].id;
   if (activeIndex(t) >= 0) return status("Playhead đang nằm trong 1 sub, không thêm được.");
   const next = S.cues.find((c) => c.start > t);
   const end = Math.min(t + 2, next ? next.start : S.dur || t + 2);
   if (end - t < 0.2) return;
   pushUndo();
-  const i = insertSorted({ id: Date.now(), start: t, end: snap(end), text: "…", conf: 1 });
+  const nc = { id: Date.now(), start: t, end: snap(end), text: "…", conf: 1 };
+  if (isDual()) nc.track = track;
+  const i = insertSorted(nc);
   S.sel = i; changed();
   setTimeout(() => { const ta = document.querySelector(".cue.sel textarea"); if (ta) { ta.focus(); ta.select(); } }, 30);
 }
@@ -789,9 +993,12 @@ function splitCue() {
 function mergeCue() {
   const i = S.sel;
   if (i < 0 || i >= S.cues.length - 1) return;
+  if (isDual() && laneOf(S.cues[i]) !== laneOf(S.cues[i + 1]))
+    return status("Sub sau nằm ở track khác, không gộp được. Đổi track trước (T).");
   pushUndo();
   const a = S.cues[i], b = S.cues[i + 1];
   a.text = (a.text.trim() + " " + b.text.trim()).trim();
+  if (a.src || b.src) a.src = ((a.src || "") + " " + (b.src || "")).trim();
   a.end = b.end;
   a.conf = Math.min(a.conf ?? 1, b.conf ?? 1);
   S.cues.splice(i + 1, 1);
@@ -814,8 +1021,8 @@ function setInOut(which) {
   c.conf = 1;
   changed();
 }
-function undo() { if (!S.undo.length) return; S.redo.push(JSON.stringify(S.cues)); S.cues = JSON.parse(S.undo.pop()); S.sel = Math.min(S.sel, S.cues.length - 1); changed(); }
-function redo() { if (!S.redo.length) return; S.undo.push(JSON.stringify(S.cues)); S.cues = JSON.parse(S.redo.pop()); changed(); }
+function undo() { if (!S.undo.length) return; S.redo.push(snapState()); restoreState(S.undo.pop()); S.sel = Math.min(S.sel, S.cues.length - 1); changed(); }
+function redo() { if (!S.redo.length) return; S.undo.push(snapState()); restoreState(S.redo.pop()); changed(); }
 
 $("#btnAdd").onclick = () => addCue();
 $("#btnSplit").onclick = splitCue;
@@ -871,13 +1078,50 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "a" || e.key === "A") addCue();
   else if (e.key === "i" || e.key === "I") setInOut("in");
   else if (e.key === "o" || e.key === "O") setInOut("out");
+  else if (e.key === "t" || e.key === "T") cycleTrack();
   else if (e.key === "Delete" || e.key === "Backspace") deleteCue();
   else if (e.key === "?") $("#btnHelp").click();
-  else if (e.key === "1" || e.key === "2") zoomHovered(e.key === "2" ? 1 : -1);
+  else if (e.key === "1" || e.key === "2" || e.code === "Digit1" || e.code === "Digit2") zoomHovered(e.key === "2" || e.code === "Digit2" ? 1 : -1);
   else if (e.key === "f" || e.key === "F") resetView();
   else if (e.key === "Escape") { $$(".dlg").forEach((d) => d.classList.add("hidden")); document.body.classList.remove("setupopen"); }
-  else if (e.key === "Enter" && S.sel >= 0) { e.preventDefault(); const ta = document.querySelector(".cue.sel textarea"); if (ta) ta.focus(); }
+  else if (e.key === "Enter" && S.sel >= 0) { const ta = document.querySelector(".cue.sel textarea"); if (ta) ta.focus(); }
+  else return;
+  e.preventDefault();   // phím đã dùng: chặn tiếng "bíp" của macOS trong cửa sổ app
 });
+
+// ---------- bảng dịch CSV ----------
+async function exportTranslation() {
+  if (!S.project) return;
+  await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] });
+  const r = await api("/api/translation_export", {});
+  if (r.ok) toast(`✓ Đã xuất bảng dịch ${r.n} sub. Điền cột "Bản dịch" rồi Nhập bảng dịch.`);
+  else status("Lỗi: " + (r.error || "không xuất được"));
+}
+async function importTranslation() {
+  if (!S.project) return;
+  await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] });
+  const r = await api("/api/translation_import", {});
+  if (!r.ok) { if (r.error !== "Đã huỷ") status("Lỗi: " + r.error); return; }
+  pushUndo();
+  S.cues = r.cues; S.sel = Math.min(S.sel, S.cues.length - 1);
+  if (isDual()) S.cues.forEach((c, i) => {          // cột Track trong bảng dịch → đổi khúc ENG/VIE
+    const want = c.track;
+    if (want && want !== (regionAt((c.start + c.end) / 2) >= 0 ? S.tracks[1].id : S.tracks[0].id)) flipCueRegion(i);
+  });
+  changed();
+  toast(`✓ Nhập bảng dịch: ${r.n_text} sub đổi chữ, ${r.n_track} sub đổi track.`);
+}
+$("#btnDual").onclick = () => setDual(!isDual());
+async function oneLine() {
+  if (!S.project || !S.cues.length) return;
+  pushUndo();
+  const r = await api("/api/one_line", { cues: S.cues });
+  if (!r.ok) { S.undo.pop(); return status("Lỗi: " + (r.error || "")); }
+  if (!r.split) { S.undo.pop(); return toast("✓ Mọi sub đã nằm trên 1 dòng."); }
+  S.cues = r.cues; S.sel = -1; changed();
+  toast(`✓ Đã tách ${r.split} sub thành sub 1 dòng` + (r.skipped ? ` · ${r.skipped} sub cần sửa tay (có định dạng từng chữ)` : ""));
+}
+$("#btnOneLine").onclick = oneLine;
 
 // ---------- playback loop ----------
 function loop() {
@@ -944,16 +1188,16 @@ $("#btnReplace").onclick = async () => {
 };
 $$("#replaceDlg .choice").forEach((b) => (b.onclick = async () => {
   $("#replaceDlg").classList.add("hidden");
-  await api("/api/save", { cues: S.cues, style: S.style });
+  await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] });
   const r = await api("/api/replace", { clip: S.replaceClip, mode: b.dataset.mode });
   if (!r.ok) return status(r.error);
   if (r.project) { loadProject(r.project); toast("✓ Đã thay clip, giữ nguyên sub"); }
   if (r.job) pollJob();
 }));
 async function goHome() {
-  if (S.project) { clearTimeout(saveT); await api("/api/save", { cues: S.cues, style: S.style }); }
+  if (S.project) { clearTimeout(saveT); await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] }); }
   video.pause();
-  S.project = null; S.cues = []; S.sel = -1; S.wave = []; S.thumbs = null; S.matches = [];
+  S.project = null; S.cues = []; S.tracks = null; S.regions = []; syncDualBtn(); S.sel = -1; S.wave = []; S.thumbs = null; S.matches = [];
   video.removeAttribute("src"); video.load();
   $("#overlay").innerHTML = ""; $("#cueList").innerHTML = ""; $("#cueCount").textContent = "0";
   $("#clipName").textContent = "Chưa mở clip"; $("#savedTag").classList.add("hidden"); $("#projFile").textContent = "";
@@ -999,6 +1243,7 @@ function loadProject(p) {
   S.project = p;
   S.fps = p.info.fps || 25; S.dur = p.info.duration || 0;
   S.cues = p.cues || []; S.style = p.style; S.sel = -1; S.undo = []; S.redo = [];
+  S.tracks = p.tracks && p.tracks.length > 1 ? p.tracks : null; S.regions = p.regions || []; S.selRegion = -1; syncDualBtn();
   $("#clipName").textContent = `${p.clip.split("/").pop()} · ${p.info.width}×${p.info.height} · ${S.fps}p · ${tc(S.dur)}`;
   $("#inClip").value = p.clip;   // nếu vừa mở file .subsync thì ô clip đổi thành clip thật
   if (p.script) $("#inScript").value = p.script;
@@ -1068,6 +1313,7 @@ async function pollJob() {
       if (j.error) { status("Lỗi: " + j.error); $("#log").classList.remove("hidden"); }
       else if (j.name === "align" && j.result) {
         S.cues = j.result.cues; S.sel = -1;
+        if (j.result.tracks) { S.tracks = j.result.tracks; S.regions = j.result.regions || []; syncDualBtn(); }
         $("#alignNote").textContent = j.result.note;
         document.body.classList.remove("setupopen");
         setTimeout(resizeCanvas, 0);
@@ -1214,6 +1460,7 @@ $$("[data-style]").forEach((inp) => {
       const nm = (ws.find((w) => w.w === +st.weight) || {}).name || faceName(st.weight);
       setStyleValue("font_face", nm);
       $('[data-style="font_face"]').value = nm;
+      rememberFont();
     }
     if (S.scope === "cue") { renderList(); draw(); fillStyleDlg(); }
     updateOverlay(true); scheduleSave();
@@ -1222,12 +1469,28 @@ $$("[data-style]").forEach((inp) => {
 const WEIGHT_NAMES = { 100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold", 800: "ExtraBold", 900: "Black" };
 const faceName = (w) => WEIGHT_NAMES[Object.keys(WEIGHT_NAMES).reduce((a, b) => (Math.abs(b - w) < Math.abs(a - w) ? b : a))];
 S.fonts = [];
-async function initFonts() {
-  S.fonts = await api("/api/fonts");
+S.userFonts = [];
+function fillFontSel() {
   const sel = $("#fontSel");
-  sel.innerHTML = S.fonts.map((f) => `<option value="bundled:${f.id}">${f.name}</option>`).join("") +
+  const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  const userName = (f) => (f.font_family || f.font_path.split("/").pop()) + (f.font_face && !/^regular$/i.test(f.font_face) ? " " + f.font_face : "");
+  sel.innerHTML = `<optgroup label="Có sẵn trong app">` +
+    S.fonts.map((f) => `<option value="bundled:${f.id}">${f.name}</option>`).join("") + `</optgroup>` +
+    (S.userFonts.length ? `<optgroup label="Font trên máy đã chọn">` +
+      S.userFonts.map((f) => `<option value="${esc(f.font_path)}" title="${esc(f.font_path)}">${esc(userName(f))}</option>`).join("") + `</optgroup>` : "") +
     `<option value="custom" disabled>—</option><option value="pick">Font khác trong máy…</option>`;
   syncFontSel();
+}
+async function initFonts() {
+  S.fonts = await api("/api/fonts");
+  try { S.userFonts = (await api("/api/user_fonts")).fonts || []; } catch (e) { S.userFonts = []; }
+  fillFontSel();
+}
+async function rememberFont() {             // font vừa chọn = font khởi động cho project mới
+  if (S.scope === "cue") return;
+  const st = curStyle();
+  const r = await api("/api/font_pref", { font_path: st.font_path, font_family: st.font_family, font_face: st.font_face, weight: st.weight });
+  if (r.ok) { S.userFonts = r.fonts || []; fillFontSel(); }
 }
 S.weightCache = {};
 async function syncWeights() {
@@ -1251,7 +1514,7 @@ function syncFontSel() {
   syncWeights();
   const sel = $("#fontSel"), p = curStyle().font_path || "bundled:montserrat";
   if (!sel.options.length) return;
-  const custom = !p.startsWith("bundled:");
+  const custom = !p.startsWith("bundled:") && !S.userFonts.some((f) => f.font_path === p);
   const opt = sel.querySelector('option[value="custom"]');
   opt.textContent = custom ? p.split("/").pop() : "—";
   sel.value = custom ? "custom" : p;
@@ -1261,8 +1524,9 @@ async function applyFont(path, family, face) {
   S.styleArmed = true;
   setStyleValue("font_path", path); setStyleValue("font_family", family); setStyleValue("font_face", face);
   fillStyleDlg(); renderList(); draw();
-  await api("/api/save", { cues: S.cues, style: S.style });
+  await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] });
   loadPreviewFont();
+  await rememberFont();
 }
 $("#fontSel").onchange = async (e) => {
   const v = e.target.value;
@@ -1272,7 +1536,9 @@ $("#fontSel").onchange = async (e) => {
     return applyFont(r.path, r.family, r.face);
   }
   const f = S.fonts.find((x) => "bundled:" + x.id === v);
-  if (f) applyFont(v, f.family, faceName(curStyle().weight || 500));
+  if (f) return applyFont(v, f.family, faceName(curStyle().weight || 500));
+  const u = S.userFonts.find((x) => x.font_path === v);
+  if (u) applyFont(u.font_path, u.font_family, u.font_face);
 };
 $("#btnFontInstall").onclick = async () => {
   const p = curStyle().font_path || "bundled:montserrat";
@@ -1334,7 +1600,7 @@ $("#btnDoExport").onclick = async () => {
   if (!body.kinds.length) return;
   await previewExport();
   if (S.expExists && !confirm(`${S.expExists} file đã có sẵn và sẽ bị ghi đè. Tiếp tục?`)) return;
-  await api("/api/save", { cues: S.cues, style: S.style });
+  await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] });
   S.project.export_name = body.name; S.project.export_dir = body.dir;
   const r = await api("/api/export", body);
   if (!r.ok) return status(r.error);
@@ -1440,6 +1706,9 @@ const MENUS = [
     { label: "Thay clip, giữ sub…", act: () => $("#btnReplace").click(), on: hasProj },
     "-",
     { label: "Xuất file…", act: () => $("#btnExport").click(), on: () => hasProj() && S.cues.length > 0 },
+    "-",
+    { label: "Xuất bảng dịch (.csv)…", act: () => exportTranslation(), on: () => hasProj() && S.cues.length > 0 },
+    { label: "Nhập bảng dịch (.csv)…", act: () => importTranslation(), on: () => hasProj() && S.cues.length > 0 },
   ]},
   { name: "Sửa", items: [
     { label: "Hoàn tác", key: "⌘Z", act: () => undo(), on: () => hasProj() && S.undo.length > 0 },
@@ -1451,6 +1720,10 @@ const MENUS = [
     { label: "Đặt điểm vào", key: "I", act: () => setInOut("in"), on: hasSel },
     { label: "Đặt điểm ra", key: "O", act: () => setInOut("out"), on: hasSel },
     { label: "Xoá sub", key: "⌫", act: () => deleteCue(), on: hasSel },
+    "-",
+    { label: "Toggle ENG / VIE (sub 2 ngôn ngữ)", act: () => setDual(!isDual()), on: hasProj },
+    { label: "Đổi ENG ⇄ VIE cho sub đang chọn", key: "T", act: () => cycleTrack(), on: () => hasSel() && isDual() },
+    { label: "Ép mọi sub về 1 dòng", act: () => oneLine(), on: () => hasProj() && S.cues.length > 0 },
     "-",
     { label: "Tìm sub…", key: "⌘F", act: () => { showTab("subs"); $("#search").focus(); }, on: hasProj },
     { label: "Sub cần soát tiếp theo", act: () => $("#btnReview").click(), on: hasProj },
@@ -1573,7 +1846,7 @@ function openUpdDlg(msg, isErr) {
 
 async function applyUpdate() {
   if (UPD.busy) return;
-  if (S.project) await api("/api/save", { cues: S.cues, style: S.style }).catch(() => {});
+  if (S.project) await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] }).catch(() => {});
   UPD.busy = true;
   ["#btnUpdApply", "#btnUpdApply2"].forEach((s) => ($(s).disabled = true));
   status("Đang tải bản cập nhật…");

@@ -1,6 +1,8 @@
 """Khớp script với transcript để ra timing cho từng cue sub."""
 from __future__ import annotations
 
+import re
+
 import bisect
 from difflib import SequenceMatcher
 from typing import List, Optional
@@ -207,13 +209,20 @@ def finalize(cues: List[dict], min_dur: float = 0.9, tail: float = 0.25, close_g
         c["end"] = round(c["end"], 3)
 
 
-def cues_from_words(words: List[dict], max_chars: int, max_dur: float = 7.0, pause: float = 0.55) -> dict:
-    """Không có script: chia transcript thành sub theo câu, chỗ ngắt hơi và giới hạn ký tự."""
+CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+
+
+def cues_from_words(words: List[dict], max_chars: int, max_dur: float = 7.0, pause: float = 0.55,
+                    fits=None) -> dict:
+    """Không có script: chia transcript thành sub theo câu, chỗ ngắt hơi và giới hạn ký tự.
+    fits(text) -> bool: chữ có nằm vừa 1 dòng không (đo bằng font thật); có fits thì mỗi sub chỉ 1 dòng."""
     ws = [w for w in words if w.get("w", "").strip()]
     cues, cur = [], []
 
+    cjk = sum(1 for w in ws if CJK.search(w.get("w", ""))) > len(ws) * 0.5
+
     def text_of(lst):
-        t = " ".join(w["w"].strip() for w in lst)
+        t = ("" if cjk else " ").join(w["w"].strip() for w in lst)
         for a, b in ((" ,", ","), (" .", "."), (" ?", "?"), (" !", "!"), (" :", ":"), (" ;", ";")):
             t = t.replace(a, b)
         return t.strip()
@@ -232,14 +241,16 @@ def cues_from_words(words: List[dict], max_chars: int, max_dur: float = 7.0, pau
         if cur:
             gap = w["s"] - cur[-1]["e"]
             cur_txt = text_of(cur)
-            too_long = len(cur_txt) + 1 + len(w["w"].strip()) > max_chars or w["e"] - cur[0]["s"] > max_dur
-            sent_end = cur_txt[-1:] in ".?!…" and len(cur_txt) >= 18
-            breath = gap >= pause and len(cur_txt) >= 14
+            nxt_txt = text_of(cur + [w])
+            too_long = len(nxt_txt) > (max_chars * 0.45 if cjk else max_chars) \
+                or w["e"] - cur[0]["s"] > max_dur or (fits is not None and not fits(nxt_txt))
+            sent_end = cur_txt[-1:] in ".?!…。？！" and len(cur_txt) >= (8 if cjk else 18)
+            breath = gap >= pause and len(cur_txt) >= (6 if cjk else 14)
             if too_long:
                 # lùi về dấu phẩy gần nhất nếu nó nằm sau 40% cue
                 cut = None
                 for j in range(len(cur) - 1, 0, -1):
-                    if cur[j - 1]["w"].strip()[-1:] in ",;:" and len(text_of(cur[:j])) >= 0.4 * len(cur_txt):
+                    if cur[j - 1]["w"].strip()[-1:] in ",;:，；：、" and len(text_of(cur[:j])) >= 0.4 * len(cur_txt):
                         cut = j
                         break
                 if cut:
@@ -259,3 +270,90 @@ def cues_from_words(words: List[dict], max_chars: int, max_dur: float = 7.0, pau
     low = sum(1 for c in cues if c["conf"] < 0.45)
     return {"mode": "transcript", "note": f"Tự transcript {len(cues)} sub từ giọng đọc, {low} sub nghe không chắc cần soát.",
             "cues": cues}
+
+
+# ---------------- ép mỗi sub nằm trên 1 dòng ----------------
+def _chunks_one_line(words: List[str], fits) -> Optional[List[List[str]]]:
+    """Chia danh sách từ thành ít đoạn nhất mà đoạn nào cũng vừa 1 dòng, độ dài các đoạn cân nhau."""
+    if not words:
+        return None
+    # số đoạn tối thiểu theo cách nhồi tham lam
+    n, cur = 1, []
+    for w in words:
+        if cur and not fits(" ".join(cur + [w])):
+            n += 1
+            cur = [w]
+        else:
+            cur.append(w)
+    if any(not fits(w) for w in words):
+        return None  # 1 từ đã dài hơn 1 dòng
+    # chia cân theo số ký tự, nếu không vừa thì tăng số đoạn
+    total = sum(len(w) + 1 for w in words)
+    for k in range(n, n + 4):
+        out, acc, target, cur = [], 0, total / k, []
+        for i, w in enumerate(words):
+            cur.append(w)
+            acc += len(w) + 1
+            left_words, left_chunks = len(words) - i - 1, k - len(out) - 1
+            if left_chunks > 0 and (acc >= target * (len(out) + 1) or left_words == left_chunks):
+                out.append(cur)
+                cur = []
+        if cur:
+            out.append(cur)
+        if len(out) == k and all(fits(" ".join(c)) for c in out):
+            return out
+    # dự phòng: tham lam
+    out, cur = [], []
+    for w in words:
+        if cur and not fits(" ".join(cur + [w])):
+            out.append(cur)
+            cur = [w]
+        else:
+            cur.append(w)
+    out.append(cur)
+    return out
+
+
+def split_one_line(cues: List[dict], fits, next_id=None) -> dict:
+    """Tách sub đang 2 dòng trở lên thành nhiều sub 1 dòng; thời gian chia theo số ký tự.
+    Sub có định dạng từng chữ ({…|…}) được giữ nguyên."""
+    out, n_split, n_skip = [], 0, 0
+    nid = next_id or (max([int(c.get("id", 0)) for c in cues if str(c.get("id", "")).isdigit()] or [0]) + 1)
+    for c in cues:
+        text = c.get("text", "")
+        if not text.strip() or fits(text.replace("\n", " ")):
+            out.append(c)
+            continue
+        if "{" in text:
+            n_skip += 1
+            out.append(c)
+            continue
+        cjk = bool(CJK.search(text))
+        words = list(text.replace("\n", "")) if cjk else text.replace("\n", " ").split()
+        join = "" if cjk else " "
+        parts = _chunks_one_line(words, lambda t: fits(t.replace(" ", "") if cjk else t))
+        if not parts or len(parts) < 2:
+            n_skip += 1
+            out.append(c)
+            continue
+        texts = [join.join(pw) if not cjk else "".join(pw) for pw in parts]
+        weights = [max(1, len(t)) for t in texts]
+        tot, dur = sum(weights), c["end"] - c["start"]
+        src_words = (c.get("src") or "").split()
+        t0, acc_w = c["start"], 0
+        for k, t in enumerate(texts):
+            acc_w += weights[k]
+            t1 = c["end"] if k == len(texts) - 1 else round(c["start"] + dur * acc_w / tot, 3)
+            nc = dict(c)
+            nc.update(text=t, start=round(t0, 3), end=t1)
+            if k:
+                nc["id"] = nid
+                nid += 1
+            if src_words:
+                a = round(len(src_words) * (acc_w - weights[k]) / tot)
+                b = round(len(src_words) * acc_w / tot)
+                nc["src"] = " ".join(src_words[a:b])
+            out.append(nc)
+            t0 = t1
+        n_split += 1
+    return {"cues": out, "split": n_split, "skipped": n_skip}

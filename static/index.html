@@ -66,6 +66,7 @@
         <option value="auto">Tự nhận</option>
         <option value="vi">Tiếng Việt</option>
         <option value="en">English</option>
+        <option value="mixed">Song ngữ: tự bật toggle ENG / VIE</option>
       </select>
       <div class="spacer"></div>
       <button id="btnAlign" class="primary" disabled>Nghe &amp; dựng sub</button>
@@ -200,6 +201,8 @@
       <button id="btnUndo" class="icon" title="Hoàn tác (⌘Z)">↶</button>
       <button id="btnRedo" class="icon" title="Làm lại (⇧⌘Z)">↷</button>
     </div>
+    <button id="btnDual" class="small dualbtn" title="Toggle ENG / VIE: dải trên timeline cho biết đoạn nào hiện sub tiếng Anh (ENG, mặc định) và đoạn nào bật sang sub tiếng Việt (VIE). Kéo trên dải để bật VIE, kéo mép để chỉnh, double-click để tắt.">ENG ⇄ VIE</button>
+    <button id="btnOneLine" class="small" title="Tách các sub đang 2 dòng thành nhiều sub 1 dòng (chia thời gian theo độ dài chữ)">═ 1 dòng</button>
     <div class="spacer"></div>
     <span class="zoomlbl" title="Zoom timeline (⌘ + cuộn)">⇔</span>
     <input id="zoom" type="range" min="4" max="400" value="40">
@@ -257,6 +260,8 @@
     <tr><td>M</td><td>Gộp với sub sau</td></tr>
     <tr><td>I / O</td><td>Điểm vào / ra = playhead</td></tr>
     <tr><td>Delete</td><td>Xoá sub</td></tr>
+    <tr><td>T</td><td>Đổi ENG ⇄ VIE cho sub đang chọn (khi bật toggle)</td></tr>
+    <tr><td>Kéo trên dải ENG/VIE</td><td>Bật khúc VIE; kéo 2 mép để chỉnh; double-click khúc để tắt</td></tr>
     <tr><td>Enter / Esc</td><td>Sửa chữ / thoát ô chữ</td></tr>
     <tr><td>⌘Z / ⇧⌘Z</td><td>Hoàn tác / làm lại</td></tr>
     <tr><td>⌘S / ⇧⌘S</td><td>Lưu project ra file / Lưu thành bản mới</td></tr>

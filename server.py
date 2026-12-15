@@ -17,7 +17,7 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 
 from engine import asr
 from engine.resync import anchors, remap
-from engine.align import align, cues_from_words, guess_lang
+from engine.align import align, cues_from_words, guess_lang, split_one_line
 from engine.exporters import BURNIN_FORMATS, burnin_format, export_burnin, export_fcpxml, export_prores, export_srt
 from engine.media import ffmpeg_bin, make_thumbs, probe, waveform
 from engine.render import BUNDLED, DEFAULT_STYLE, bundled_files, font_file, font_names, font_weights, merged
@@ -34,6 +34,37 @@ app = Flask(__name__, static_folder=os.path.join(APP_DIR, "static"), static_url_
 STATE: dict = {"project": None, "dir": None}
 JOB = {"running": False, "name": "", "progress": 0.0, "log": [], "error": None, "result": None, "t0": 0}
 LOCK = threading.Lock()
+
+
+# Sub song ngữ: giọng nói ngôn ngữ nào thì hiện sub track nào.
+# Người Việt nói → sub tiếng Anh (track "en"); người Trung (hoặc nói tiếng Anh) → sub tiếng Việt (track "vi").
+DUAL_TRACKS = [{"id": "en", "label": "ENG"}, {"id": "vi", "label": "VIE"}]
+VOICE_TO_TRACK = {"vi": "en", "zh": "vi", "en": "vi"}
+MIXED_LANGS = ("vi", "zh", "en")
+
+
+def one_line_fits(p):
+    """Hàm đo: chữ (với style chung của project) có vừa 1 dòng trên khung hình không."""
+    from engine.render import REF_H, layout
+    info = p.get("info") or {}
+    W, H = info.get("width") or 3840, info.get("height") or 2160
+    ref_w = int(REF_H * W / H)
+    st = merged(p.get("style"))
+    cache = {}
+
+    def fits(t):
+        if t not in cache:
+            cache[t] = len(layout(t, ref_w, REF_H, st)["lines"]) <= 1
+        return cache[t]
+    return fits
+
+
+ONE_LINE_MAX_DUR = 5.0   # sub 1 dòng: không để 1 sub kéo quá 5 giây
+
+
+def project_tracks(p):
+    t = p.get("tracks")
+    return t if t and len(t) > 1 else None
 
 
 # ---------------- helpers ----------------
@@ -119,6 +150,70 @@ def pick():
 @app.get("/api/fonts")
 def fonts():
     return jsonify([{"id": f["id"], "name": f["name"], "family": f["family"]} for f in BUNDLED.values()])
+
+
+# ---------------- font đã chọn: nhớ qua các lần mở app ----------------
+PREFS_PATH = os.path.join(DATA_DIR, "prefs.json")
+FONT_STYLE_KEYS = ("font_path", "font_family", "font_face", "weight")
+
+
+def load_prefs() -> dict:
+    try:
+        with open(PREFS_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_prefs(prefs: dict):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = PREFS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(prefs, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, PREFS_PATH)
+
+
+def font_exists(path: str) -> bool:
+    return path.startswith("bundled:") or os.path.isfile(os.path.expanduser(path))
+
+
+def user_fonts() -> list:
+    """Font trên máy đã từng chọn (file còn tồn tại), mới nhất trước."""
+    return [f for f in load_prefs().get("user_fonts", []) if font_exists(f.get("font_path", ""))]
+
+
+def startup_font_style() -> dict:
+    """Font khởi động cho project mới: font chọn gần nhất, nếu file vẫn còn."""
+    d = load_prefs().get("default_font") or {}
+    return {k: d[k] for k in FONT_STYLE_KEYS if k in d} if font_exists(d.get("font_path", "")) else {}
+
+
+@app.get("/api/user_fonts")
+def api_user_fonts():
+    return jsonify(fonts=user_fonts(), default=startup_font_style())
+
+
+@app.post("/api/font_pref")
+def api_font_pref():
+    """Lưu font vừa chọn làm font khởi động; font trên máy thì thêm vào danh sách để chọn lại nhanh."""
+    body = request.json or {}
+    if body.get("forget"):
+        prefs = load_prefs()
+        prefs["user_fonts"] = [f for f in prefs.get("user_fonts", []) if f.get("font_path") != body["forget"]]
+        if (prefs.get("default_font") or {}).get("font_path") == body["forget"]:
+            prefs.pop("default_font", None)
+        save_prefs(prefs)
+        return jsonify(ok=True, fonts=user_fonts())
+    st = {k: body[k] for k in FONT_STYLE_KEYS if body.get(k) not in (None, "")}
+    if not st.get("font_path") or not font_exists(st["font_path"]):
+        return jsonify(ok=False, error="Không thấy file font")
+    prefs = load_prefs()
+    prefs["default_font"] = st
+    if not st["font_path"].startswith("bundled:"):
+        lst = [f for f in prefs.get("user_fonts", []) if f.get("font_path") != st["font_path"]]
+        prefs["user_fonts"] = ([{k: st[k] for k in ("font_path", "font_family", "font_face") if k in st}] + lst)[:20]
+    save_prefs(prefs)
+    return jsonify(ok=True, fonts=user_fonts())
 
 
 @app.get("/api/font_weights")
@@ -304,7 +399,7 @@ def open_clip():
             p = json.load(f)
         p["clip"] = clip
     else:
-        p = {"clip": clip, "cues": [], "style": dict(DEFAULT_STYLE), "script": "", "source": "",
+        p = {"clip": clip, "cues": [], "style": {**DEFAULT_STYLE, **startup_font_style()}, "script": "", "source": "",
              "vo_lang": "auto", "out_w": 3840, "out_h": 2160}
     p["info"] = probe(clip)
     p["style"] = merged(p.get("style"))
@@ -353,7 +448,7 @@ def replace_clip():
     if os.path.abspath(clip) == os.path.abspath(old_p["clip"]):
         return jsonify(ok=False, error="Đây là clip đang mở.")
     d = proj_dir_for(clip)
-    keep = ("style", "script", "source", "vo_lang", "out_w", "out_h", "export_name", "export_dir", "burnin_fmt")
+    keep = ("style", "script", "source", "vo_lang", "out_w", "out_h", "export_name", "export_dir", "burnin_fmt", "tracks", "regions")
     p = {k: json.loads(json.dumps(old_p.get(k))) for k in keep if k in old_p}
     p.update(clip=clip, cues=json.loads(json.dumps(old_p.get("cues", []))), replaced_from=old_p["clip"])
     p["info"] = probe(clip)
@@ -493,13 +588,57 @@ def do_align():
         JOB["progress"] = 0.05
         wav = asr.extract_wav(p["clip"], os.path.join(d, "audio16k.wav"))
         JOB["progress"] = 0.1
+        if p["vo_lang"] == "mixed":
+            if tgt:
+                log("Chế độ song ngữ: bỏ qua script, tự nghe từng người nói rồi chia vào 2 track.")
+            def prog(x):
+                JOB["progress"] = 0.1 + 0.85 * x
+            tr = asr.transcribe_mixed(wav, os.path.join(d, "transcript_mixed.json"), MIXED_LANGS, log, prog)
+            max_chars = int(p["style"]["max_chars"])
+            fits = one_line_fits(p)
+            cues = []
+            for b in tr["blocks"]:
+                bw = [w for w in tr["words"] if w["lang"] == b["lang"] and b["s"] - 0.1 <= (w["s"] + w["e"]) / 2 <= b["e"] + 0.1]
+                for c in cues_from_words(bw, max_chars, ONE_LINE_MAX_DUR, fits=fits)["cues"]:
+                    cues.append({"start": c["start"], "end": c["end"], "text": c["text"], "src": c["text"],
+                                 "src_lang": b["lang"], "track": VOICE_TO_TRACK.get(b["lang"], "vi"),
+                                 "conf": c["conf"], "para": 0})
+            cues.sort(key=lambda c: c["start"])
+            for i in range(1, len(cues)):          # không để 2 sub chồng nhau
+                if cues[i]["start"] < cues[i - 1]["end"]:
+                    cues[i - 1]["end"] = cues[i]["start"]
+            cues = [c for c in cues if c["end"] - c["start"] > 0.05]
+            for i, c in enumerate(cues, 1):
+                c["id"] = i
+            regions = []
+            for b in tr["blocks"]:
+                if b["lang"] == "vi":
+                    continue
+                if regions and regions[-1]["lang"] == b["lang"] and b["s"] - regions[-1]["e"] < 3.0:
+                    regions[-1]["e"] = round(b["e"], 3)
+                else:
+                    regions.append({"s": round(b["s"], 3), "e": round(b["e"], 3), "lang": b["lang"]})
+            for c in cues:                        # khúc phủ trọn các sub thuộc nó
+                if c["track"] == "vi":
+                    for r in regions:
+                        if r["s"] - 0.6 <= (c["start"] + c["end"]) / 2 <= r["e"] + 0.6:
+                            r["s"], r["e"] = min(r["s"], c["start"]), max(r["e"], c["end"])
+            p["cues"], p["tracks"], p["regions"] = cues, [dict(t) for t in DUAL_TRACKS], regions
+            n_en = sum(1 for c in cues if c["track"] == "en")
+            p["align_note"] = (f"[song ngữ] {len(cues)} sub: {n_en} sub ENG (người nói tiếng Việt), "
+                               f"{len(cues) - n_en} sub VIE (người nói tiếng Anh/Trung), {len(regions)} khúc VIE. Chữ đang là lời gốc: "
+                               f"dịch bằng Tệp → Xuất bảng dịch / Nhập bảng dịch, hoặc sửa tay.")
+            save_project()
+            log(p["align_note"])
+            JOB["progress"] = 1.0
+            return {"cues": p["cues"], "tracks": p["tracks"], "regions": p["regions"], "note": p["align_note"]}
         lang = None if p["vo_lang"] == "auto" else p["vo_lang"]
         prompt_src = " ".join(src or tgt)
         tr = asr.transcribe(wav, os.path.join(d, "transcript.json"), lang, "transcribe", prompt_src, log)
         vo_lang = tr["language"]
         JOB["progress"] = 0.75
         if not tgt:
-            res = cues_from_words(tr["words"], int(p["style"]["max_chars"]))
+            res = cues_from_words(tr["words"], int(p["style"]["max_chars"]), ONE_LINE_MAX_DUR, fits=one_line_fits(p))
             p["cues"] = [{"id": c["id"], "start": c["start"], "end": c["end"], "text": c["text"],
                           "conf": c["conf"], "para": 0} for c in res["cues"]]
             p["align_note"] = f"[{res['mode']}] {res['note']}"
@@ -543,6 +682,10 @@ def save():
     body = request.json
     if "cues" in body:
         p["cues"] = body["cues"]
+    if "tracks" in body:
+        p["tracks"] = body["tracks"] or None
+    if "regions" in body:
+        p["regions"] = body["regions"] or []
     if "style" in body:
         p["style"] = merged(body["style"])
     for k in ("out_w", "out_h"):
@@ -567,6 +710,15 @@ def export_targets(p, body):
     return name, out_dir, W, H, {k: os.path.join(out_dir, v) for k, v in files.items()}
 
 
+def srt_outputs(p, path):
+    """[(đường dẫn, track id | None)]: sub song ngữ xuất mỗi track 1 file SRT."""
+    tr = project_tracks(p)
+    if not tr:
+        return [(path, None)]
+    stem = os.path.splitext(path)[0]
+    return [(f"{stem}_{t['label']}.srt", t["id"]) for t in tr]
+
+
 @app.post("/api/export_preview")
 def export_preview():
     p = STATE["project"]
@@ -575,8 +727,11 @@ def export_preview():
     body = request.json
     name, out_dir, W, H, t = export_targets(p, body)
     kinds = body.get("kinds", [])
-    return jsonify(ok=True, name=name, dir=out_dir,
-                   files=[{"kind": k, "file": os.path.basename(t[k]), "exists": os.path.exists(t[k])} for k in kinds])
+    files = []
+    for k in kinds:
+        for path in ([o for o, _ in srt_outputs(p, t[k])] if k == "srt" else [t[k]]):
+            files.append({"kind": k, "file": os.path.basename(path), "exists": os.path.exists(path)})
+    return jsonify(ok=True, name=name, dir=out_dir, files=files)
 
 
 @app.post("/api/export")
@@ -596,6 +751,7 @@ def export():
     fps, dur = info["fps"] or 25.0, info["duration"]
     cues = [c for c in p["cues"] if c.get("text", "").strip()]
     style = p["style"]
+    tracks = project_tracks(p)
 
     def job():
         os.makedirs(out_dir, exist_ok=True)
@@ -606,11 +762,16 @@ def export():
                 JOB["progress"] = (i + x) / n
             path = targets[k]
             if k == "srt":
-                outs.append(export_srt(cues, path, fps, style))
+                for sp, tid in srt_outputs(p, path):
+                    part = cues if tid is None else [c for c in cues if (c.get("track") or tracks[0]["id"]) == tid]
+                    outs.append(export_srt(part, sp, fps, style))
+                    if sp != srt_outputs(p, path)[-1][0]:
+                        log("Đã xuất: " + sp)
             elif k == "fcpxml":
-                outs.append(export_fcpxml(cues, path, fps, W, H, dur, name, style))
+                outs.append(export_fcpxml(cues, path, fps, W, H, dur, name, style, tracks=tracks))
             elif k == "fcpxml_card":
-                outs.append(export_fcpxml(cues, path, fps, W, H, dur, name + " card", style, with_card=True, log=log))
+                outs.append(export_fcpxml(cues, path, fps, W, H, dur, name + " card", style, with_card=True, log=log,
+                                          tracks=tracks))
             elif k == "prores":
                 outs.append(export_prores(cues, path, fps, W, H, dur, style, prog, log))
             elif k == "burnin":
@@ -624,6 +785,106 @@ def export():
     if not run_job("export", job):
         return jsonify(ok=False, error="Đang có tác vụ khác chạy")
     return jsonify(ok=True)
+
+
+@app.post("/api/one_line")
+def one_line():
+    p = STATE["project"]
+    if not p:
+        return jsonify(ok=False, error="Chưa mở clip")
+    body = request.json or {}
+    if "cues" in body:
+        p["cues"] = body["cues"]
+    res = split_one_line(p["cues"], one_line_fits(p))
+    p["cues"] = res["cues"]
+    save_project()
+    log(f"Ép 1 dòng: tách {res['split']} sub" + (f", bỏ qua {res['skipped']} sub (có định dạng từng chữ / từ quá dài)" if res["skipped"] else ""))
+    return jsonify(ok=True, cues=p["cues"], split=res["split"], skipped=res["skipped"])
+
+
+# ---------------- bảng dịch (CSV mở bằng Excel / Numbers / Google Sheets) ----------------
+TR_COLS = ["STT", "ID", "Track", "Bắt đầu", "Kết thúc", "Lời gốc", "Bản dịch"]
+
+
+@app.post("/api/translation_export")
+def translation_export():
+    import csv
+    p = STATE["project"]
+    if not p:
+        return jsonify(ok=False, error="Chưa mở clip")
+    fps = p["info"]["fps"] or 25.0
+    stem = os.path.splitext(os.path.basename(p["clip"]))[0]
+    out_dir = os.path.join(os.path.dirname(p["clip"]), f"{stem}_SUB")
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"{stem}_bang_dich.csv")
+    labels = {t["id"]: t["label"] for t in (p.get("tracks") or [])}
+
+    def tc(t):
+        f = int(round(t * fps)); r = int(round(fps))
+        return f"{f // r // 3600:02d}:{f // r // 60 % 60:02d}:{f // r % 60:02d}:{f % r:02d}"
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(TR_COLS)
+        for i, c in enumerate(p["cues"], 1):
+            src = c.get("src") or c.get("text", "")
+            done = c.get("text", "") if c.get("text", "") != src else ""
+            w.writerow([i, c.get("id", i), labels.get(c.get("track"), c.get("track") or ""),
+                        tc(c["start"]), tc(c["end"]), src, done])
+    if platform.system() == "Darwin":
+        subprocess.run(["open", "-R", path])
+    return jsonify(ok=True, path=path, n=len(p["cues"]))
+
+
+@app.post("/api/translation_import")
+def translation_import():
+    import csv
+    p = STATE["project"]
+    if not p:
+        return jsonify(ok=False, error="Chưa mở clip")
+    path = (request.json or {}).get("path", "")
+    if not path:
+        if platform.system() != "Darwin":
+            return jsonify(ok=False, error="Hãy dán đường dẫn file CSV.")
+        r = subprocess.run(["osascript", "-e", 'POSIX path of (choose file with prompt "Chọn bảng dịch (.csv)" '
+                            'of type {"public.comma-separated-values-text", "public.plain-text"})'],
+                           capture_output=True, text=True)
+        path = r.stdout.strip()
+        if not path:
+            return jsonify(ok=False, error="Đã huỷ")
+    raw = open(path, "rb").read()
+    for enc in ("utf-8-sig", "utf-16", "cp1258", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    dialect = csv.Sniffer().sniff(text.splitlines()[0], delimiters=",;\t") if text else csv.excel
+    rows = list(csv.DictReader(text.splitlines(), dialect=dialect))
+    by_id = {str(c.get("id")): c for c in p["cues"]}
+    by_label = {t["label"].strip().upper(): t["id"] for t in (p.get("tracks") or [])}
+    n_text = n_track = 0
+    for i, row in enumerate(rows):
+        row = {(k or "").strip(): (v or "") for k, v in row.items()}
+        c = by_id.get(row.get("ID", "").strip())
+        if c is None:
+            try:
+                c = p["cues"][int(row.get("STT", "")) - 1]
+            except (ValueError, IndexError):
+                continue
+        tr = row.get("Bản dịch", "").strip()
+        if tr:
+            if "src" not in c:
+                c["src"] = c.get("text", "")
+            if tr != c.get("text"):
+                c["text"] = tr
+                n_text += 1
+        tid = by_label.get(row.get("Track", "").strip().upper())
+        if tid and tid != c.get("track"):
+            c["track"] = tid
+            n_track += 1
+    save_project()
+    log(f"Nhập bảng dịch: cập nhật chữ {n_text} sub, đổi track {n_track} sub ({os.path.basename(path)}).")
+    return jsonify(ok=True, cues=p["cues"], n_text=n_text, n_track=n_track)
 
 
 @app.post("/api/reveal")

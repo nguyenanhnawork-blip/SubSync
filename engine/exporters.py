@@ -24,7 +24,7 @@ def quantize(cues: List[dict], fps: float, total_frames: int | None = None, styl
             e = min(e, total_frames)
         if e <= s:
             continue
-        out.append({"text": c["text"], "s": s, "e": e, "st": cue_style(style, c)})
+        out.append({"text": c["text"], "s": s, "e": e, "st": cue_style(style, c), "track": c.get("track")})
         prev_end = e
     return out
 
@@ -56,8 +56,12 @@ def _rt(frames: int, fps: float) -> str:
     return f"{frames * num}/{den}s"
 
 
-def export_fcpxml(cues, path, fps, W, H, duration, name="SUB EN", style=None, with_card=False, log=print):
-    """FCPXML: mỗi sub là 1 Basic Title sửa được. with_card=True: thêm card nền (PNG trong suốt) nằm ngay dưới chữ."""
+def export_fcpxml(cues, path, fps, W, H, duration, name="SUB EN", style=None, with_card=False, log=print, tracks=None):
+    """FCPXML: mỗi sub là 1 Basic Title sửa được. with_card=True: thêm card nền (PNG trong suốt) nằm ngay dưới chữ.
+    tracks=[{id, label}, …] (sub nhiều ngôn ngữ): mỗi track nằm ở lane riêng và có role riêng ("SUB EN", "SUB VI"…)
+    để bật/tắt từng ngôn ngữ trong Final Cut Pro."""
+    tracks = tracks if tracks and len(tracks) > 1 else None
+    tidx = {t["id"]: k for k, t in enumerate(tracks or [])}
     from pathlib import Path
     s = merged(style)
     total = int(round(duration * fps))
@@ -130,7 +134,12 @@ def export_fcpxml(cues, path, fps, W, H, duration, name="SUB EN", style=None, wi
                 </text-style-def>""")
             runs_xml.append(f'<text-style ref="{style_ids[key]}">{escape(t)}</text-style>')
         off, dur = _rt(c["s"], fps), _rt(c["e"] - c["s"], fps)
-        title_lane = 1
+        k_tr = tidx.get(c.get("track"), 0)
+        base_lane = 1 + k_tr * (2 if with_card else 1)
+        role_name = f'SUB {tracks[k_tr]["label"]}' if tracks else ""
+        title_role = f' role="{escape(role_name)}"' if tracks else ""
+        card_role = f' role="{escape(role_name)} card"' if tracks else ""
+        title_lane = base_lane
         if with_card:
             png = os.path.join(cards_dir, f"card_{i:03d}.png")
             render_cue(c["text"], W, H, st, draw_text=False).save(png, optimize=True)
@@ -140,10 +149,10 @@ def export_fcpxml(cues, path, fps, W, H, duration, name="SUB EN", style=None, wi
       <media-rep kind="original-media" src="{escape(Path(png).resolve().as_uri())}"/>
     </asset>''')
             items.append(f'''
-              <video ref="{aid}" lane="1" offset="{off}" name="CARD {i:03d}" start="0s" duration="{dur}"/>''')
-            title_lane = 2
+              <video ref="{aid}" lane="{base_lane}" offset="{off}" name="CARD {i:03d}" start="0s" duration="{dur}"{card_role}/>''')
+            title_lane = base_lane + 1
         items.append(f"""
-              <title ref="r2" lane="{title_lane}" offset="{off}" name="SUB {i:03d}" start="0s" duration="{dur}">
+              <title ref="r2" lane="{title_lane}" offset="{off}" name="{escape(role_name + ' ') if tracks else 'SUB '}{i:03d}" start="0s" duration="{dur}"{title_role}>
                 <param name="Position" key="9999/999166631/999166633/1/100/101" value="{pos_x:.1f} {pos_y:.1f}"/>
                 <param name="Alignment" key="9999/999166631/999166633/2/354/999169573/401" value="{al_param}"/>
                 <text>

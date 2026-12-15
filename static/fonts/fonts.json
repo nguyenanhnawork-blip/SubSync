@@ -1,5 +1,9 @@
 [
  {"id": "montserrat", "name": "Montserrat", "family": "Montserrat", "files": {"var": "Montserrat[wght].ttf"}},
+ {"id": "bevietnampro", "name": "Be Vietnam Pro", "family": "Be Vietnam Pro",
+  "files": {"100": "BeVietnamPro-Thin.ttf", "200": "BeVietnamPro-ExtraLight.ttf", "300": "BeVietnamPro-Light.ttf",
+            "400": "BeVietnamPro-Regular.ttf", "500": "BeVietnamPro-Medium.ttf", "600": "BeVietnamPro-SemiBold.ttf",
+            "700": "BeVietnamPro-Bold.ttf", "800": "BeVietnamPro-ExtraBold.ttf", "900": "BeVietnamPro-Black.ttf"}},
  {"id": "inter", "name": "Inter", "family": "Inter", "files": {"var": "Inter-Variable.ttf"}},
  {"id": "roboto", "name": "Roboto", "family": "Roboto", "files": {"var": "Roboto[wdth,wght].ttf"}},
  {"id": "opensans", "name": "Open Sans", "family": "Open Sans", "files": {"var": "OpenSans[wdth,wght].ttf"}},

@@ -2,6 +2,17 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.6.0
+- **Sub 2 ngôn ngữ, toggle ENG / VIE**: dải mỏng trên timeline cho biết đoạn nào hiện sub tiếng Anh (**ENG**, mặc định) và đoạn nào bật sang sub tiếng Việt (**VIE**). Kéo trên dải để bật khúc VIE, kéo 2 mép để chỉnh (mép tự hít vào mép sub), double-click khúc để tắt. Sub tự đổi theo dải. Chọn sub rồi bấm **T** để đổi riêng sub đó.
+- Giọng đọc **Song ngữ**: app tự nhận ai đang nói tiếng gì và tự bật khúc VIE ở đoạn người nước ngoài nói (tiếng Anh/Trung).
+- **Sub 1 dòng**: tự transcript giờ đo chữ bằng font thật để mỗi sub chỉ 1 dòng và dài tối đa 5 giây, câu dài được tách thành nhiều sub ngắn. Nút **═ 1 dòng** (hoặc Sửa → Ép mọi sub về 1 dòng) tách các sub đang 2 dòng, ví dụ sau khi dán bản dịch dài.
+- **Tệp → Xuất / Nhập bảng dịch (.csv)**: mở bằng Excel/Numbers, điền cột "Bản dịch" rồi nhập lại. Lời gốc vẫn hiện mờ dưới mỗi sub để đối chiếu.
+- Xuất: ProRes / Burn-in hiện cả 2 loại sub trên 1 lớp. FCPXML tách 2 role **SUB ENG** / **SUB VIE** để bật tắt trong FCP. SRT xuất 2 file `_ENG.srt` và `_VIE.srt`.
+- Thêm font **Be Vietnam Pro** (Thin → Black) vào bộ font có sẵn.
+- App **nhớ font bạn chọn**: font chọn gần nhất (kèm độ đậm) thành font khởi động cho mọi project mới. Font chọn từ máy (**Font khác trong máy…**) được lưu vào nhóm **Font trên máy đã chọn** trong danh sách font, lần sau chọn lại ngay, không phải đi tìm file.
+- Bấm phím tắt (1, 2, S, M…) trong cửa sổ app không còn kêu tiếng "bíp".
+- Tự transcript chữ Trung không còn bị chèn dấu cách giữa các chữ. Bỏ các câu Whisper tự bịa ở đoạn chỉ có nhạc ("Hãy subscribe…").
+
 ## 1.5.0
 - Xuất **Burn-in** chọn được định dạng: **MP4 · H.264**, **MOV (QuickTime) · H.264**, hoặc **MOV · ProRes 422** (Proxy / LT / 422 / HQ).
 - ProRes dùng encoder phần cứng của Mac (nhanh), tiếng giữ chất lượng gốc (PCM 24-bit). Máy không hỗ trợ thì app tự chuyển sang encoder phần mềm.
