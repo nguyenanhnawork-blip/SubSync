@@ -2,6 +2,13 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.7.0
+- Giọng đọc **Song ngữ** nhận được **2 transcript EN + VIE** có sẵn: ở màn hình đầu, 2 ô script đổi thành **Transcript EN** và **Transcript VIE** (.docx / .txt / .srt, 2 file chia đoạn giống nhau). App tự nghe đoạn nào người Việt nói (sub ENG lấy chữ từ bản EN) và đoạn nào người nước ngoài nói (sub VIE lấy chữ từ bản VIE), rồi tự bật khúc VIE. Chọn nhầm ô thì app tự đổi lại.
+- Đoạn transcript chưa khớp giọng nói được nghe lại riêng bằng cả tiếng Việt và tiếng Anh để căn thời gian chính xác hơn.
+- Câu trong bản VIE còn để nguyên tiếng Anh được đánh dấu **Cần soát** để dịch.
+- Sub dài hơn 5 giây tự tách nhỏ, ưu tiên cắt sau dấu phẩy, dấu chấm. Nút **═ 1 dòng** cũng tách luôn sub dài.
+- Nghe tốt hơn đoạn có nhạc nền: không còn bỏ mất lời dẫn mà Whisper nghe nhầm thành "Hãy subscribe…", và nghe lại các khúc dài bị bỏ sót.
+
 ## 1.6.1
 - Menu **Trợ giúp** trên thanh menu của Mac có thêm **Kiểm tra cập nhật…**, **Có gì mới** và **Xem log**.
 - Thanh menu của Mac cũng có thêm: Tệp → Xuất / Nhập bảng dịch; Sửa → Toggle ENG / VIE, Ép mọi sub về 1 dòng.

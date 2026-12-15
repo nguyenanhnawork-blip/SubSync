@@ -17,7 +17,7 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 
 from engine import asr
 from engine.resync import anchors, remap
-from engine.align import align, cues_from_words, guess_lang, split_one_line
+from engine.align import align, align_bilingual, bilingual_score, cues_from_words, guess_lang, regions_from_cues, split_one_line
 from engine.exporters import BURNIN_FORMATS, burnin_format, export_burnin, export_fcpxml, export_prores, export_srt
 from engine.media import ffmpeg_bin, make_thumbs, probe, waveform
 from engine.render import BUNDLED, DEFAULT_STYLE, bundled_files, font_file, font_names, font_weights, merged
@@ -589,13 +589,51 @@ def do_align():
         wav = asr.extract_wav(p["clip"], os.path.join(d, "audio16k.wav"))
         JOB["progress"] = 0.1
         if p["vo_lang"] == "mixed":
-            if tgt:
-                log("Chế độ song ngữ: bỏ qua script, tự nghe từng người nói rồi chia vào 2 track.")
             def prog(x):
                 JOB["progress"] = 0.1 + 0.85 * x
             tr = asr.transcribe_mixed(wav, os.path.join(d, "transcript_mixed.json"), MIXED_LANGS, log, prog)
             max_chars = int(p["style"]["max_chars"])
             fits = one_line_fits(p)
+            if tgt and src:                      # có sẵn 2 transcript EN + VIE dịch song song
+                en_p, vi_p = tgt, src
+                if guess_lang(en_p) == "vi" and guess_lang(vi_p) != "vi":
+                    en_p, vi_p = vi_p, en_p          # chọn nhầm ô: tự đổi lại
+                log(f"Transcript EN: {len(en_p)} đoạn · transcript VIE: {len(vi_p)} đoạn")
+                words = list(tr["words"])
+                res = align_bilingual(en_p, vi_p, words, max_chars)
+                if res["weak"]:                  # đoạn transcript chưa khớp giọng nói: nghe lại khúc đó bằng cả 2 tiếng
+                    log(f"Nghe lại {len(res['weak'])} khúc chưa khớp transcript…")
+                    fixed = 0
+                    for k, w in enumerate(res["weak"]):
+                        if w["e"] - w["s"] > 90:
+                            continue
+                        old = [x for x in words if w["s"] <= (x["s"] + x["e"]) / 2 <= w["e"]]
+                        best, best_sc = old, bilingual_score(en_p, vi_p, w["paras"], old)
+                        for lg in ("vi", "en"):
+                            cand = asr.transcribe_window(wav, w["s"], w["e"], lg)
+                            sc = bilingual_score(en_p, vi_p, w["paras"], cand)
+                            if sc > best_sc + 0.1:
+                                best, best_sc = cand, sc
+                        if best is not old:
+                            words = [x for x in words if not (w["s"] <= (x["s"] + x["e"]) / 2 <= w["e"])] + best
+                            words.sort(key=lambda x: x["s"])
+                            fixed += 1
+                        JOB["progress"] = 0.95 + 0.04 * (k + 1) / len(res["weak"])
+                    if fixed:
+                        log(f"Đã sửa {fixed} khúc.")
+                        res = align_bilingual(en_p, vi_p, words, max_chars)
+                cues = split_one_line(res["cues"], fits, max_dur=ONE_LINE_MAX_DUR)["cues"]
+                for i, c in enumerate(cues, 1):
+                    c["id"] = i
+                regions = regions_from_cues(cues)
+                p["cues"], p["tracks"], p["regions"] = cues, [dict(t) for t in DUAL_TRACKS], regions
+                p["align_note"] = f"[song ngữ + 2 transcript] {len(cues)} sub, {len(regions)} khúc VIE. {res['note']}"
+                save_project()
+                log(p["align_note"])
+                JOB["progress"] = 1.0
+                return {"cues": p["cues"], "tracks": p["tracks"], "regions": p["regions"], "note": p["align_note"]}
+            if tgt or src:
+                log("Chế độ song ngữ cần cả transcript EN và VIE; mới có 1 file nên bỏ qua, tự nghe giọng nói.")
             cues = []
             for b in tr["blocks"]:
                 bw = [w for w in tr["words"] if w["lang"] == b["lang"] and b["s"] - 0.1 <= (w["s"] + w["e"]) / 2 <= b["e"] + 0.1]
@@ -795,7 +833,7 @@ def one_line():
     body = request.json or {}
     if "cues" in body:
         p["cues"] = body["cues"]
-    res = split_one_line(p["cues"], one_line_fits(p))
+    res = split_one_line(p["cues"], one_line_fits(p), max_dur=ONE_LINE_MAX_DUR)
     p["cues"] = res["cues"]
     save_project()
     log(f"Ép 1 dòng: tách {res['split']} sub" + (f", bỏ qua {res['skipped']} sub (có định dạng từng chữ / từ quá dài)" if res["skipped"] else ""))

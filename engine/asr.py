@@ -95,6 +95,56 @@ def _is_noise(seg) -> bool:
     if not txt or HALLUCINATION.search(txt):
         return True
     return float(seg.get("no_speech_prob", 0)) > 0.6 and float(seg.get("avg_logprob", 0)) < -0.8
+RETRY_PROMPT = {"vi": "Đây là lời thoại trong một phim tài liệu.", "en": "This is dialogue from a documentary film.",
+                "zh": "这是一部纪录片中的对白。"}
+
+
+def _retry_hallucinated(audio, segs, s0, lang, **kw):
+    """Whisper hay nghe nhạc nền + lời dẫn thành câu bịa ("Hãy subscribe…") và nuốt mất lời thật.
+    Đoạn bịa dài thì nghe lại đúng khúc đó với câu gợi ý ngữ cảnh. Trả về các đoạn thay thế (giờ tuyệt đối)."""
+    import mlx_whisper
+    from mlx_whisper.audio import SAMPLE_RATE
+    out = []
+    for sg in segs:
+        if not HALLUCINATION.search(sg.get("text") or "") or sg["end"] - sg["start"] < 4.0:
+            continue
+        out += _retry_window(audio, s0 + float(sg["start"]), s0 + float(sg["end"]), lang, **kw)
+    return out
+
+
+def _retry_window(audio, A, B, lang, strict=False, **kw):
+    """Nghe lại khúc [A, B] với câu gợi ý ngữ cảnh. strict: chỉ nhận đoạn nghe rõ (dùng khi lấp khoảng trống)."""
+    import mlx_whisper
+    from mlx_whisper.audio import SAMPLE_RATE
+    out = []
+    if True:
+        total = len(audio) / SAMPLE_RATE
+        # Whisper rất nhạy với ranh giới cắt: thử vài khung lệch nhẹ, rồi chia đôi, lấy lần đầu nghe ra lời thật
+        tries = [[(A, B + 0.5)], [(A, B + 1.5)], [(max(0.0, A - 0.5), B)], [(A, (A + B) / 2 + 0.5), ((A + B) / 2 - 0.5, B + 0.5)]]
+        for plan in tries:
+            got = []
+            for a, b in plan:
+                b = min(b, total)
+                chunk = audio[int(a * SAMPLE_RATE):int(b * SAMPLE_RATE)]
+                res = mlx_whisper.transcribe(chunk, path_or_hf_repo=MODEL_TRANSCRIBE_MLX, language=lang,
+                                             initial_prompt=RETRY_PROMPT.get(lang), condition_on_previous_text=False,
+                                             verbose=None, **kw)
+                for r in res.get("segments", []):
+                    if r["end"] > r["start"] and not _is_noise(r) and not (strict and (
+                            float(r.get("avg_logprob", 0)) < -0.6 or float(r.get("no_speech_prob", 0)) > 0.4)):
+                        r = dict(r, start=float(r["start"]) + a, end=min(float(r["end"]) + a, B))
+                        if r["start"] >= B or (got and r["start"] < got[-1]["end"] - 0.3):
+                            continue          # ngoài khung gốc / trùng phần chồng khi chia đôi
+                        if r.get("words"):
+                            r["words"] = [dict(w, start=float(w["start"]) + a, end=float(w["end"]) + a) for w in r["words"]
+                                          if float(w["start"]) + a < B]
+                        got.append(r)
+            if got:
+                out += got
+                break
+    return out
+
+
 def _lang_probs(model, chunk, langs):
     """Xác suất từng ngôn ngữ trong `langs` cho 1 đoạn audio (numpy float32, 16 kHz)."""
     import mlx.core as mx
@@ -133,8 +183,16 @@ def transcribe_mixed(wav: str, cache_json: str, langs=("vi", "zh"),
     log("Bước 1/3: tìm các đoạn có lời…")
     seg_res = mlx_whisper.transcribe(wav, path_or_hf_repo=MODEL_TRANSCRIBE_MLX, language=langs[0],
                                      condition_on_previous_text=False, verbose=None)
-    segs = [(float(s["start"]), float(s["end"])) for s in seg_res.get("segments", [])
-            if s["end"] > s["start"] and not _is_noise(s)]
+    raw = seg_res.get("segments", [])
+    good = [s for s in raw if s["end"] > s["start"] and not _is_noise(s)]
+    good += _retry_hallucinated(audio, raw, 0.0, langs[0])
+    good.sort(key=lambda s: float(s["start"]))
+    # Whisper hay nhảy cóc qua cả khúc có lời (sau đoạn nhạc): nghe lại các khoảng trống dài
+    edges = [0.0] + [x for s in good for x in (float(s["start"]), float(s["end"]))] + [dur]
+    for k in range(0, len(edges), 2):
+        if edges[k + 1] - edges[k] >= 6.0:
+            good += _retry_window(audio, edges[k], edges[k + 1], langs[0], strict=True)
+    segs = sorted((float(s["start"]), float(s["end"])) for s in good)
     prog(0.3)
 
     log(f"Bước 2/3: nhận ngôn ngữ {len(segs)} đoạn ({' / '.join(langs)})…")
@@ -169,11 +227,13 @@ def transcribe_mixed(wav: str, cache_json: str, langs=("vi", "zh"),
         chunk = audio[int(s0 * SAMPLE_RATE):int(e0 * SAMPLE_RATE)]
         res = mlx_whisper.transcribe(chunk, path_or_hf_repo=MODEL_TRANSCRIBE_MLX, language=b["lang"],
                                      word_timestamps=True, condition_on_previous_text=False, verbose=None)
-        for sg in res.get("segments", []):
-            if _is_noise(sg):
-                continue
+        good = [dict(sg, words=[dict(w, start=float(w["start"]) + s0, end=float(w["end"]) + s0)
+                                for w in sg.get("words", []) or []])
+                for sg in res.get("segments", []) if not _is_noise(sg)]
+        good += _retry_hallucinated(audio, res.get("segments", []), s0, b["lang"], word_timestamps=True)
+        for sg in good:
             for w in sg.get("words", []) or []:
-                ws, we = float(w["start"]) + s0, float(w["end"]) + s0
+                ws, we = float(w["start"]), float(w["end"])
                 mid = (ws + we) / 2
                 if mid < b["s"] - 0.05 or mid > b["e"] + 0.05:   # từ lẫn từ khối bên cạnh
                     continue
@@ -186,3 +246,20 @@ def transcribe_mixed(wav: str, cache_json: str, langs=("vi", "zh"),
         json.dump(data, f, ensure_ascii=False)
     log(f"Xong: {len(blocks)} khối, {len(words)} từ.")
     return data
+
+
+def transcribe_window(wav: str, s: float, e: float, lang: str) -> list:
+    """Nghe riêng khúc [s, e] bằng 1 ngôn ngữ, trả về từ (giờ tuyệt đối, có "lang")."""
+    import mlx_whisper
+    from mlx_whisper.audio import load_audio, SAMPLE_RATE
+    audio = load_audio(wav)
+    s, e = max(0.0, s), min(len(audio) / SAMPLE_RATE, e)
+    chunk = audio[int(s * SAMPLE_RATE):int(e * SAMPLE_RATE)]
+    res = mlx_whisper.transcribe(chunk, path_or_hf_repo=MODEL_TRANSCRIBE_MLX, language=lang, word_timestamps=True,
+                                 initial_prompt=RETRY_PROMPT.get(lang), condition_on_previous_text=False, verbose=None)
+    good = [dict(sg, words=[dict(w, start=float(w["start"]) + s, end=float(w["end"]) + s) for w in sg.get("words", []) or []])
+            for sg in res.get("segments", []) if not _is_noise(sg)]
+    good += _retry_hallucinated(audio, res.get("segments", []), s, lang, word_timestamps=True)
+    return [{"s": float(w["start"]), "e": float(w["end"]), "w": w["word"].strip(), "lang": lang,
+             "p": round(float(w.get("probability", 1.0)), 3)}
+            for sg in good for w in sg.get("words", []) or [] if s <= (float(w["start"]) + float(w["end"])) / 2 <= e]

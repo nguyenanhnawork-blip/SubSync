@@ -273,7 +273,7 @@ def cues_from_words(words: List[dict], max_chars: int, max_dur: float = 7.0, pau
 
 
 # ---------------- ép mỗi sub nằm trên 1 dòng ----------------
-def _chunks_one_line(words: List[str], fits) -> Optional[List[List[str]]]:
+def _chunks_one_line(words: List[str], fits, min_k: int = 1) -> Optional[List[List[str]]]:
     """Chia danh sách từ thành ít đoạn nhất mà đoạn nào cũng vừa 1 dòng, độ dài các đoạn cân nhau."""
     if not words:
         return None
@@ -287,20 +287,36 @@ def _chunks_one_line(words: List[str], fits) -> Optional[List[List[str]]]:
             cur.append(w)
     if any(not fits(w) for w in words):
         return None  # 1 từ đã dài hơn 1 dòng
+    n = max(n, min(min_k, max(1, len(words) // 3)))   # mỗi đoạn ít nhất ~3 từ
     # chia cân theo số ký tự, nếu không vừa thì tăng số đoạn
     total = sum(len(w) + 1 for w in words)
+    cum, acc = [], 0
+    for w in words:
+        acc += len(w) + 1
+        cum.append(acc)
     for k in range(n, n + 4):
-        out, acc, target, cur = [], 0, total / k, []
-        for i, w in enumerate(words):
-            cur.append(w)
-            acc += len(w) + 1
-            left_words, left_chunks = len(words) - i - 1, k - len(out) - 1
-            if left_chunks > 0 and (acc >= target * (len(out) + 1) or left_words == left_chunks):
-                out.append(cur)
-                cur = []
-        if cur:
-            out.append(cur)
-        if len(out) == k and all(fits(" ".join(c)) for c in out):
+        if k > len(words):
+            break
+        avg, cuts, last = total / k, [], -1
+        for j in range(1, k):                  # chỗ cắt: gần mốc chia đều, ưu tiên sau dấu câu
+            T = avg * j
+            best, best_sc = None, 1e9
+            for i in range(last + 1, len(words) - (k - j)):
+                d = abs(cum[i] - T) / avg
+                if d > 0.35:
+                    continue
+                sc = d - (0.3 if re.search(r"[,.;:?!…，。；：？！]$", words[i]) else 0)
+                if sc < best_sc:
+                    best, best_sc = i, sc
+            if best is None:
+                best = min(range(last + 1, len(words) - (k - j)), key=lambda i: abs(cum[i] - T))
+            cuts.append(best)
+            last = best
+        out, a = [], 0
+        for c in cuts + [len(words) - 1]:
+            out.append(words[a:c + 1])
+            a = c + 1
+        if all(out) and all(fits(" ".join(c)) for c in out):
             return out
     # dự phòng: tham lam
     out, cur = [], []
@@ -314,14 +330,17 @@ def _chunks_one_line(words: List[str], fits) -> Optional[List[List[str]]]:
     return out
 
 
-def split_one_line(cues: List[dict], fits, next_id=None) -> dict:
-    """Tách sub đang 2 dòng trở lên thành nhiều sub 1 dòng; thời gian chia theo số ký tự.
-    Sub có định dạng từng chữ ({…|…}) được giữ nguyên."""
+def split_one_line(cues: List[dict], fits, next_id=None, max_dur: Optional[float] = None) -> dict:
+    """Tách sub đang 2 dòng trở lên (hoặc dài hơn max_dur giây) thành nhiều sub 1 dòng ngắn hơn;
+    thời gian chia theo số ký tự. Sub có định dạng từng chữ ({…|…}) được giữ nguyên."""
+    import math
     out, n_split, n_skip = [], 0, 0
     nid = next_id or (max([int(c.get("id", 0)) for c in cues if str(c.get("id", "")).isdigit()] or [0]) + 1)
     for c in cues:
         text = c.get("text", "")
-        if not text.strip() or fits(text.replace("\n", " ")):
+        dur0 = c["end"] - c["start"]
+        min_k = math.ceil(dur0 / max_dur - 0.15) if max_dur else 1
+        if not text.strip() or (fits(text.replace("\n", " ")) and min_k <= 1):
             out.append(c)
             continue
         if "{" in text:
@@ -331,7 +350,7 @@ def split_one_line(cues: List[dict], fits, next_id=None) -> dict:
         cjk = bool(CJK.search(text))
         words = list(text.replace("\n", "")) if cjk else text.replace("\n", " ").split()
         join = "" if cjk else " "
-        parts = _chunks_one_line(words, lambda t: fits(t.replace(" ", "") if cjk else t))
+        parts = _chunks_one_line(words, lambda t: fits(t.replace(" ", "") if cjk else t), min_k)
         if not parts or len(parts) < 2:
             n_skip += 1
             out.append(c)
@@ -357,3 +376,114 @@ def split_one_line(cues: List[dict], fits, next_id=None) -> dict:
             t0 = t1
         n_split += 1
     return {"cues": out, "split": n_split, "skipped": n_skip}
+
+
+# ---------------- song ngữ có sẵn 2 transcript song song EN + VIE ----------------
+def align_bilingual(en_paras: List[str], vi_paras: List[str], words: List[dict], max_chars: int) -> dict:
+    """2 transcript dịch song song (đoạn i của EN = đoạn i của VIE), giọng nói lẫn Việt + Anh.
+    words: từ của transcript song ngữ, mỗi từ có "lang".
+    Đoạn nói tiếng Việt -> sub ENG lấy chữ từ bản EN; đoạn nói tiếng Anh -> sub VIE lấy chữ từ bản VIE."""
+    if len(en_paras) != len(vi_paras):
+        raise ValueError(f"Transcript EN có {len(en_paras)} đoạn, VIE có {len(vi_paras)} đoạn. "
+                         f"Hai file cần chia đoạn giống nhau (đoạn 1 khớp đoạn 1…).")
+    w_vi = [w for w in words if w.get("lang") == "vi"]
+    w_en = [w for w in words if w.get("lang") != "vi"]
+
+    def para_conf(paras, ws):
+        toks, rng = [], []
+        for p in paras:
+            a = len(toks)
+            toks += tokens(p)
+            rng.append((a, len(toks)))
+        tl = TokenTimeline(toks, ws) if ws and toks else None
+        return [tl.conf(a, b) if tl else 0.0 for a, b in rng]
+
+    c_vi, c_en = para_conf(vi_paras, w_vi), para_conf(en_paras, w_en)
+    n = len(en_paras)
+    conf = [max(c_vi[i], c_en[i]) for i in range(n)]
+    spoken = [None] * n
+    for i in range(n):
+        if max(c_vi[i], c_en[i]) >= 0.15 and abs(c_vi[i] - c_en[i]) >= 0.05:
+            spoken[i] = "vi" if c_vi[i] > c_en[i] else "en"
+    for i in range(n):                       # đoạn không rõ: theo đoạn kề gần nhất
+        if spoken[i] is None:
+            near = [(abs(j - i), spoken[j]) for j in range(n) if spoken[j]]
+            spoken[i] = min(near)[1] if near else "vi"
+
+    cues, info = [], {}
+    for lang, ws, tgt_all, src_all, track in (("vi", w_vi, en_paras, vi_paras, "en"),
+                                              ("en", w_en, vi_paras, en_paras, "vi")):
+        idx = [i for i in range(n) if spoken[i] == lang and tgt_all[i].strip()]
+        info[lang] = len(idx)
+        if not idx or not ws:
+            continue
+        res = align([tgt_all[i] for i in idx], ws, max_chars, [src_all[i] for i in idx], lang)
+        for c in res["cues"]:
+            heard = [w["w"].strip() for w in ws if c["start"] - 0.05 <= (w["s"] + w["e"]) / 2 <= c["end"] + 0.05]
+            cues.append({"start": c["start"], "end": c["end"], "text": c["text"], "conf": round(c.get("conf", 0), 2),
+                         "para": idx[c["para"]], "track": track, "src_lang": lang,
+                         "src": " ".join(heard)})
+    cues.sort(key=lambda c: c["start"])
+    for i in range(1, len(cues)):
+        if cues[i]["start"] < cues[i - 1]["end"]:
+            cues[i - 1]["end"] = max(cues[i - 1]["start"] + 0.2, cues[i]["start"])
+    cues = [c for c in cues if c["end"] - c["start"] > 0.05]
+    for i, c in enumerate(cues, 1):
+        c["id"] = i
+    n_untr = 0
+    for c in cues:                           # sub VIE mà chữ vẫn là tiếng Anh: transcript VIE chưa dịch câu này
+        if c["track"] == "vi" and guess_lang([c["text"]]) != "vi":
+            c["conf"] = 0.0
+            n_untr += 1
+    note = (f"{n} đoạn: {info.get('vi', 0)} đoạn người nói tiếng Việt → sub ENG, "
+            f"{info.get('en', 0)} đoạn người nói tiếng Anh → sub VIE.")
+    if n_untr:
+        note += (f" {n_untr} sub VIE vẫn là chữ tiếng Anh (transcript VIE giữ nguyên lời gốc): "
+                 f"đã đánh dấu \"Cần soát\" để dịch.")
+    # thời gian từng đoạn + khoảng trống quanh đoạn khớp kém (để nghe lại)
+    span = {}
+    for c in cues:
+        a, b = span.get(c["para"], (c["start"], c["end"]))
+        span[c["para"]] = (min(a, c["start"]), max(b, c["end"]))
+    weak = []
+    for i in range(n):
+        if conf[i] >= 0.35 or not (en_paras[i].strip() and vi_paras[i].strip()):
+            continue
+        prev = [span[j][1] for j in range(i - 1, -1, -1) if j in span and conf[j] >= 0.35][:1]
+        nxt = [span[j][0] for j in range(i + 1, n) if j in span and conf[j] >= 0.35][:1]
+        a = prev[0] if prev else 0.0
+        b = nxt[0] if nxt else (span[i][1] + 5.0 if i in span else a + 10.0)
+        if b - a > 0.5:
+            if weak and a <= weak[-1]["e"] + 0.5:
+                weak[-1]["e"] = max(weak[-1]["e"], b)
+                weak[-1]["paras"].append(i)
+            else:
+                weak.append({"s": a, "e": b, "paras": [i]})
+    return {"cues": cues, "spoken": spoken, "conf": conf, "weak": weak, "note": note}
+
+
+def bilingual_score(paras_en, paras_vi, idx, words) -> float:
+    """Khớp tốt cỡ nào giữa các đoạn idx (bản cùng ngôn ngữ với từng từ) và words."""
+    vi_t = [t for i in idx for t in tokens(paras_vi[i])]
+    en_t = [t for i in idx for t in tokens(paras_en[i])]
+    w_vi = [w for w in words if w.get("lang") == "vi"]
+    w_en = [w for w in words if w.get("lang") != "vi"]
+    m = 0
+    if vi_t and w_vi:
+        m += sum(TokenTimeline(vi_t, w_vi).matched)
+    if en_t and w_en:
+        m += sum(TokenTimeline(en_t, w_en).matched)
+    return m / max(1, min(len(vi_t), len(en_t)) if vi_t and en_t else len(vi_t) + len(en_t))
+
+
+def regions_from_cues(cues: List[dict], join_gap: float = 3.0) -> List[dict]:
+    """Khúc VIE = các sub track "vi" liền nhau (không có sub ENG chen giữa)."""
+    regions, last_track = [], None
+    for c in sorted(cues, key=lambda c: c["start"]):
+        if c.get("track") == "vi":
+            if regions and last_track == "vi" and c["start"] - regions[-1]["e"] < join_gap:
+                regions[-1]["e"] = round(c["end"], 3)
+            else:
+                regions.append({"s": round(c["start"], 3), "e": round(c["end"], 3), "lang": c.get("src_lang", "en")})
+        last_track = c.get("track")
+    return regions
