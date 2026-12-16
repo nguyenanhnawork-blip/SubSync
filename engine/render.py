@@ -70,6 +70,9 @@ CUE_KEYS = [k for k in DEFAULT_STYLE if k != "max_chars"]
 
 def cue_style(global_style: dict | None, cue: dict | None) -> dict:
     s = merged(global_style)
+    ts = (s.get("track_styles") or {}).get((cue or {}).get("track") or "")
+    if isinstance(ts, dict):                  # style riêng của loại sub (ENG / VIE)
+        s.update({k: v for k, v in ts.items() if k in CUE_KEYS and v is not None and v != ""})
     if cue and isinstance(cue.get("style"), dict):
         s.update({k: v for k, v in cue["style"].items() if k in CUE_KEYS and v is not None and v != ""})
     return s
@@ -80,6 +83,10 @@ def merged(style: dict | None) -> dict:
     s = dict(DEFAULT_STYLE)
     if style:
         s.update({k: v for k, v in style.items() if k in DEFAULT_STYLE})
+        ts = style.get("track_styles")
+        if isinstance(ts, dict):
+            s["track_styles"] = {t: {k: v for k, v in d.items() if k in DEFAULT_STYLE}
+                                 for t, d in ts.items() if isinstance(d, dict)}
     return s
 
 

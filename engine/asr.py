@@ -26,6 +26,9 @@ def _is_apple_silicon() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
 
+TRANSCRIPT_VERSION = 2   # tăng khi đổi cách nghe để không dùng lại transcript cũ
+
+
 def transcribe(wav: str, cache_json: str, language: Optional[str] = None,
                task: str = "transcribe", prompt: str = "",
                log: Callable[[str], None] = print) -> dict:
@@ -33,7 +36,8 @@ def transcribe(wav: str, cache_json: str, language: Optional[str] = None,
     if os.path.exists(cache_json):
         with open(cache_json, encoding="utf-8") as f:
             data = json.load(f)
-        if data.get("task") == task and (language is None or data.get("language") == language):
+        if data.get("task") == task and (language is None or data.get("language") == language) \
+                and data.get("v", 1) >= TRANSCRIPT_VERSION:
             log("Dùng lại transcript đã lưu.")
             return data
 
@@ -48,7 +52,22 @@ def transcribe(wav: str, cache_json: str, language: Optional[str] = None,
             word_timestamps=(task == "transcribe"), condition_on_previous_text=False,
             initial_prompt=prompt[:400] or None, verbose=None)
         detected = res.get("language") or lang or "?"
-        for s in res.get("segments", []):
+        raw = res.get("segments", [])
+        if task == "transcribe":
+            # bỏ câu Whisper bịa ở đoạn nhạc ("Hãy subscribe…") và nghe lại đúng khúc đó để lấy lời thật
+            from mlx_whisper.audio import load_audio, SAMPLE_RATE
+            audio = load_audio(wav)
+            good = [sg for sg in raw if not _is_noise(sg)]
+            good += _retry_hallucinated(audio, raw, 0.0, detected, word_timestamps=True)
+            good.sort(key=lambda sg: float(sg["start"]))
+            edges = [0.0] + [x for sg in good for x in (float(sg["start"]), float(sg["end"]))] + [len(audio) / SAMPLE_RATE]
+            for k in range(0, len(edges), 2):       # khúc dài Whisper nhảy cóc qua
+                if edges[k + 1] - edges[k] >= 6.0:
+                    good += _retry_window(audio, edges[k], edges[k + 1], detected, strict=True, word_timestamps=True)
+            if len(good) != len(raw) or any(a is not b for a, b in zip(good, raw)):
+                log(f"Đã lọc câu bịa / nghe lại khúc bị sót ({len(raw)} → {len(good)} đoạn).")
+            raw = sorted(good, key=lambda sg: float(sg["start"]))
+        for s in raw:
             segs.append({"s": float(s["start"]), "e": float(s["end"]), "text": s["text"].strip()})
             for w in s.get("words", []) or []:
                 words.append({"s": float(w["start"]), "e": float(w["end"]), "w": w["word"].strip(),
@@ -76,7 +95,7 @@ def transcribe(wav: str, cache_json: str, language: Optional[str] = None,
             d = (s["e"] - s["s"]) / len(toks)
             for i, t in enumerate(toks):
                 words.append({"s": s["s"] + i * d, "e": s["s"] + (i + 1) * d, "w": t})
-    data = {"language": detected, "task": task, "words": words, "segments": segs}
+    data = {"language": detected, "task": task, "words": words, "segments": segs, "v": TRANSCRIPT_VERSION}
     with open(cache_json, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
     log(f"Xong: {len(segs)} đoạn, {len(words)} từ, ngôn ngữ '{detected}'.")
@@ -86,7 +105,7 @@ def transcribe(wav: str, cache_json: str, language: Optional[str] = None,
 # ---------------- clip nhiều ngôn ngữ (vd: người Việt + người Trung) ----------------
 # Câu Whisper hay "bịa" ra ở đoạn chỉ có nhạc / im lặng
 HALLUCINATION = re.compile(
-    r"subscribe|đăng ký kênh|ghiền mì gõ|like và share|cảm ơn các bạn đã (theo dõi|xem)|"
+    r"subscribe|đăng ký kênh|ghiền mì gõ|like và share|bỏ lỡ những video|video hấp dẫn|cảm ơn các bạn đã (theo dõi|xem)|"
     r"thanks for watching|please subscribe|字幕|订阅|請不吝點贊|by amara", re.I)
 
 
@@ -167,7 +186,7 @@ def transcribe_mixed(wav: str, cache_json: str, langs=("vi", "zh"),
     if os.path.exists(cache_json):
         with open(cache_json, encoding="utf-8") as f:
             data = json.load(f)
-        if data.get("language") == "mixed" and data.get("langs") == langs:
+        if data.get("language") == "mixed" and data.get("langs") == langs and data.get("v", 1) >= TRANSCRIPT_VERSION:
             log("Dùng lại transcript song ngữ đã lưu.")
             return data
     if not _is_apple_silicon():
@@ -241,7 +260,8 @@ def transcribe_mixed(wav: str, cache_json: str, langs=("vi", "zh"),
                               "p": round(float(w.get("probability", 1.0)), 3)})
         prog(0.5 + 0.5 * (k + 1) / len(blocks))
     words.sort(key=lambda w: w["s"])
-    data = {"language": "mixed", "langs": langs, "task": "transcribe", "blocks": blocks, "words": words}
+    data = {"language": "mixed", "langs": langs, "task": "transcribe", "blocks": blocks, "words": words,
+            "v": TRANSCRIPT_VERSION}
     with open(cache_json, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
     log(f"Xong: {len(blocks)} khối, {len(words)} từ.")

@@ -256,8 +256,16 @@ const CUE_KEYS = ["font_path","font_family","font_face","font_size","weight","li
 const STYLE_DEFAULTS = { align: "center", margin_x: 200, offset_x: 0, offset_y: 0, box_on: true, shadow_on: false,
   shadow_color: "#000000", shadow_opacity: 0.75, shadow_blur: 10, shadow_x: 0, shadow_y: 4 };
 function hasOverride(c) { return c && c.style && Object.keys(c.style).some((k) => CUE_KEYS.includes(k)); }
-function effStyle(c) {
+const trackStyle = (id) => (S.style && S.style.track_styles && S.style.track_styles[id]) || null;
+function baseStyle(trackId) {               // style chung + style riêng của loại sub (ENG / VIE)
   const st = { ...STYLE_DEFAULTS, ...S.style };
+  delete st.track_styles;
+  const ts = isDual() && trackId ? trackStyle(trackId) : null;
+  if (ts) for (const k of CUE_KEYS) if (ts[k] !== undefined && ts[k] !== null && ts[k] !== "") st[k] = ts[k];
+  return st;
+}
+function effStyle(c) {
+  const st = baseStyle(c && trackOf(c));
   if (c && c.style) for (const k of CUE_KEYS) if (c.style[k] !== undefined && c.style[k] !== null && c.style[k] !== "") st[k] = c.style[k];
   return st;
 }
@@ -605,7 +613,7 @@ function setDual(on) {
     S.tracks = null;
     status("Đã tắt toggle ENG / VIE.");
   }
-  syncDualBtn();
+  syncDualBtn(); fillStyleDlg();
   resizeCanvas(); changed();
 }
 function syncDualBtn() {
@@ -1409,15 +1417,27 @@ $("#btnFit").onclick = resetView;
 
 // ---------- dialogs ----------
 S.scope = "all";
+const isTrackScope = () => isDual() && (S.scope === "en" || S.scope === "vi");
 function scopeCue() { return S.scope === "cue" ? S.cues[S.sel] : null; }
-function curStyle() { const c = scopeCue(); return c ? effStyle(c) : { ...STYLE_DEFAULTS, ...S.style }; }
+function curStyle() {
+  const c = scopeCue();
+  if (c) return effStyle(c);
+  return baseStyle(isTrackScope() ? S.scope : null);
+}
 function fillStyleDlg() {
-  const cueMode = S.scope === "cue", c = scopeCue();
-  $$("#scopeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.scope === S.scope));
+  if ((S.scope === "en" || S.scope === "vi") && !isDual()) S.scope = "all";
+  const cueMode = S.scope === "cue", c = scopeCue(), trMode = isTrackScope();
+  const ts = trMode ? trackStyle(S.scope) : null;
+  $$("#scopeSeg button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.scope === S.scope);
+    if (b.dataset.scope === "en" || b.dataset.scope === "vi") b.classList.toggle("hidden", !isDual());
+  });
   $("#scopeCueLbl").textContent = S.sel >= 0 ? `Chỉ sub #${S.sel + 1}` : "Chỉ sub đang chọn";
-  $("#btnStyleReset").classList.toggle("hidden", !cueMode);
+  $("#btnStyleReset").classList.toggle("hidden", !cueMode && !trMode);
+  const trLab = S.scope === "en" ? "ENG" : "VIE";
   $("#styleHint").textContent = cueMode
     ? (c ? "Chỉ sub này đổi theo. Ô vàng = đang chỉnh riêng, còn lại theo style chung." : "Hãy chọn 1 sub trên timeline hoặc danh sách.")
+    : trMode ? `Chỉ các sub ${trLab} đổi theo (đổi khúc ENG ⇄ VIE thì sub đổi style theo). Ô vàng = đang chỉnh riêng cho sub ${trLab}, còn lại theo style chung.`
     : "Áp dụng cho mọi sub (trừ thông số sub đã chỉnh riêng).";
   const st = curStyle(), dis = cueMode && !c;
   $$("[data-style]").forEach((inp) => {
@@ -1426,7 +1446,7 @@ function fillStyleDlg() {
     else inp.value = inp.type === "color" && typeof v === "string" ? v.toLowerCase() : v ?? "";
     inp.disabled = dis || (cueMode && key === "max_chars");
     const lab = inp.previousElementSibling;
-    if (lab && lab.tagName === "LABEL") lab.classList.toggle("ov", !!(cueMode && c && c.style && c.style[key] !== undefined));
+    if (lab && lab.tagName === "LABEL") lab.classList.toggle("ov", !!((cueMode && c && c.style && c.style[key] !== undefined) || (trMode && ts && ts[key] !== undefined)));
   });
   $("#fontSel").disabled = dis;
   syncFontSel();
@@ -1437,12 +1457,21 @@ function setStyleValue(k, v) {
     if (!c) return;
     if (S.styleArmed) { pushUndo(); S.styleArmed = false; }
     c.style = { ...(c.style || {}), [k]: v };
+  } else if (isTrackScope()) {
+    if (k === "max_chars") { S.style[k] = v; return; }
+    if (S.styleArmed) { pushUndo(); S.styleArmed = false; }
+    S.style.track_styles = { ...(S.style.track_styles || {}) };
+    S.style.track_styles[S.scope] = { ...(S.style.track_styles[S.scope] || {}), [k]: v };
   } else {
     S.style[k] = v;
   }
 }
 $$("#scopeSeg button").forEach((b) => (b.onclick = () => { S.scope = b.dataset.scope; fillStyleDlg(); }));
 $("#btnStyleReset").onclick = () => {
+  if (isTrackScope()) {
+    if (!trackStyle(S.scope)) return;
+    pushUndo(); delete S.style.track_styles[S.scope]; changed(); fillStyleDlg(); loadPreviewFont(); return;
+  }
   const c = scopeCue();
   if (!c || !c.style) return;
   pushUndo(); delete c.style; changed(); fillStyleDlg();
@@ -1451,7 +1480,7 @@ $$("[data-style]").forEach((inp) => {
   inp.addEventListener("focus", () => (S.styleArmed = true));
   inp.addEventListener(inp.tagName === "SELECT" || inp.type === "checkbox" ? "change" : "input", () => {
     const k = inp.dataset.style;
-    if (inp.type === "checkbox") { S.styleArmed = true; setStyleValue(k, inp.checked); if (S.scope === "cue") { renderList(); draw(); fillStyleDlg(); } updateOverlay(true); scheduleSave(); return; }
+    if (inp.type === "checkbox") { S.styleArmed = true; setStyleValue(k, inp.checked); if (S.scope === "cue" || isTrackScope()) { renderList(); draw(); fillStyleDlg(); } updateOverlay(true); scheduleSave(); return; }
     const v = inp.type === "color" || inp.type === "text" || (inp.tagName === "SELECT" && k !== "weight") ? inp.value : parseFloat(inp.value);
     if (typeof v === "number" && isNaN(v)) return;
     setStyleValue(k, v);
@@ -1463,7 +1492,7 @@ $$("[data-style]").forEach((inp) => {
       $('[data-style="font_face"]').value = nm;
       rememberFont();
     }
-    if (S.scope === "cue") { renderList(); draw(); fillStyleDlg(); }
+    if (S.scope === "cue" || isTrackScope()) { renderList(); draw(); fillStyleDlg(); }
     updateOverlay(true); scheduleSave();
   });
 });

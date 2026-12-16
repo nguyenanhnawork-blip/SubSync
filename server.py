@@ -596,6 +596,10 @@ def do_align():
         JOB["progress"] = 0.05
         wav = asr.extract_wav(p["clip"], os.path.join(d, "audio16k.wav"))
         JOB["progress"] = 0.1
+        if p["vo_lang"] in ("auto", "vi") and en_p and vi_p and \
+                sum(1 for x in vi_p if len(x) > 25 and guess_lang([x]) != "vi") >= max(2, len(vi_p) // 20):
+            log("Script VIE có nhiều câu tiếng Anh (người nước ngoài nói) → dùng chế độ Song ngữ.")
+            p["vo_lang"] = "mixed"
         if p["vo_lang"] == "mixed":
             def prog(x):
                 JOB["progress"] = 0.1 + 0.85 * x

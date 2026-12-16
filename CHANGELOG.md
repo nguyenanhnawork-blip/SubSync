@@ -2,6 +2,12 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.7.2
+- Tab **Style** có thêm **Sub ENG** và **Sub VIE** (khi bật toggle ENG ⇄ VIE): chỉnh font, màu, card riêng cho từng loại sub. Đổi khúc ENG ⇄ VIE trên timeline thì sub tự đổi sang style của loại mới. Xuất ProRes / Burn-in / FCPXML đều theo style riêng này.
+- Sửa sub bị vào sớm ở đầu clip có nhạc nền: Whisper nghe nhạc thành câu "Hãy subscribe…" làm lệch sub đầu tiên (giọng Tiếng Việt / Tự nhận). Giờ câu bịa bị lọc và khúc đó được nghe lại.
+- Có cả Script ENG và Script VIE mà bản VIE có nhiều câu tiếng Anh (người nước ngoài nói) thì app tự dùng chế độ **Song ngữ**.
+- Transcript cũ lưu trong project được nghe lại một lần để áp dụng cách lọc mới.
+
 ## 1.7.1
 - Màn hình đầu: 2 ô script giờ luôn là **Script ENG** và **Script VIE** (đều tuỳ chọn). Có 1 script thì sub theo script đó. Có cả 2 thì sub là ngôn ngữ khác giọng đọc (giọng Việt → sub ENG), bản còn lại giúp căn thời gian chính xác hơn. Giọng đọc **Song ngữ** dùng cả 2 để hiện sub ENG / VIE theo người nói. Chọn nhầm ô thì app tự đổi lại.
 - Sub dựng từ script cũng tự tách cho nằm 1 dòng và không dài quá 5 giây.
