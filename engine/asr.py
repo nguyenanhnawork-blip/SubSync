@@ -109,9 +109,21 @@ HALLUCINATION = re.compile(
     r"thanks for watching|please subscribe|字幕|订阅|請不吝點贊|by amara", re.I)
 
 
+def _is_repeat(txt: str) -> bool:
+    """Câu bịa kiểu lặp ("I have a very good time I have a very good time…"): 1 cụm 2–6 từ lặp ≥ 3 lần."""
+    w = re.findall(r"\w+", txt.lower())
+    if len(w) < 6:
+        return False
+    for n in range(2, 7):
+        grams = [" ".join(w[i:i + n]) for i in range(len(w) - n + 1)]
+        if grams and max(grams.count(g) for g in set(grams)) >= 3 and len(set(w)) <= len(w) / 2:
+            return True
+    return False
+
+
 def _is_noise(seg) -> bool:
     txt = (seg.get("text") or "").strip()
-    if not txt or HALLUCINATION.search(txt):
+    if not txt or HALLUCINATION.search(txt) or _is_repeat(txt):
         return True
     return float(seg.get("no_speech_prob", 0)) > 0.6 and float(seg.get("avg_logprob", 0)) < -0.8
 RETRY_PROMPT = {"vi": "Đây là lời thoại trong một phim tài liệu.", "en": "This is dialogue from a documentary film.",

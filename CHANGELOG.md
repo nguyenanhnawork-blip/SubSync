@@ -2,6 +2,12 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.7.5
+- Sửa sub song ngữ bị xếp sai thứ tự: câu chưa nghe rõ của người nói tiếng Việt có thể chen vào giữa khúc người nước ngoài nói (vd. "Shallow water…" nhảy lên 2:31, đẩy sub "Khi thời tiết quá xấu…" còn 0.3s). Giờ các đoạn luôn giữ đúng thứ tự.
+- Script là file **.srt có timecode**: đoạn nào app canh lệch so với timecode trong file thì tự kéo về đúng giờ. Khi nghe lại khúc khó, app chỉ nghe trong khung giờ của đoạn đó.
+- Chọn đúng người nói hơn với đoạn không nghe rõ, và lọc câu bịa kiểu lặp ("I have a very good time I have a very good time…").
+- Giọng đọc **Tự nhận** + có cả Script ENG và Script VIE → tự dùng chế độ Song ngữ.
+
 ## 1.7.4
 - Sub **luôn nằm 1 dòng**, không cần bấm nút: sau mỗi lần sửa (gõ chữ xong, nhập bảng dịch, toggle ENG ⇄ VIE, đổi font / cỡ chữ / độ rộng…), sub nào tràn 2 dòng thì tự tách thành nhiều sub 1 dòng, thời gian chia theo độ dài chữ. Bỏ nút **═ 1 dòng**.
 - Đang gõ chữ thì app chưa tách, rời ô chữ mới tách. Sub có định dạng từng chữ (màu / đậm riêng) không tự tách.

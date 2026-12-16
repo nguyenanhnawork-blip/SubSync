@@ -44,6 +44,26 @@ def read_paragraphs(path: str) -> List[str]:
     return out
 
 
+def read_srt_times(path: str) -> List[tuple] | None:
+    """Timecode (giây) của từng đoạn trong file SRT, cùng thứ tự với read_paragraphs(). Không phải SRT → None."""
+    if not path or os.path.splitext(path)[1].lower() != ".srt":
+        return None
+    txt = open(path, encoding="utf-8-sig").read()
+    out = []
+    for block in re.split(r"\n\s*\n", txt):
+        m = re.search(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)", block)
+        lines = [l for l in block.strip().splitlines()
+                 if l.strip() and not re.match(r"^\d+$", l.strip()) and "-->" not in l]
+        p = re.sub(r"^[-–•*]\s+", "", re.sub(r"\s+", " ", " ".join(lines)).strip())
+        if not p or is_heading(p):
+            continue
+        if not m:
+            return None
+        g = [int(x) for x in m.groups()]
+        out.append((g[0] * 3600 + g[1] * 60 + g[2] + g[3] / 1000, g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000))
+    return out
+
+
 def is_heading(p: str) -> bool:
     words = p.split()
     letters = [c for c in p if c.isalpha()]

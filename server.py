@@ -17,11 +17,11 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 
 from engine import asr
 from engine.resync import anchors, remap
-from engine.align import align, align_bilingual, bilingual_score, cues_from_words, guess_lang, regions_from_cues, split_one_line
+from engine.align import align, align_bilingual, bilingual_score, cues_from_words, guess_lang, regions_from_cues, snap_to_times, split_one_line
 from engine.exporters import BURNIN_FORMATS, burnin_format, export_burnin, export_fcpxml, export_prores, export_srt
 from engine.media import ffmpeg_bin, make_thumbs, probe, waveform
 from engine.render import BUNDLED, DEFAULT_STYLE, bundled_files, font_file, font_names, font_weights, merged
-from engine.script import read_paragraphs
+from engine.script import read_paragraphs, read_srt_times
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("SUBSYNC_DATA") or APP_DIR   # bản .app: ~/Library/Application Support/SubSync
@@ -584,6 +584,13 @@ def do_align():
         f_en = read_paragraphs(os.path.expanduser(p["script"])) if p["script"] else []
         f_vi = read_paragraphs(os.path.expanduser(p["source"])) if p["source"] else []
         en_p, vi_p = f_en, f_vi
+        # timecode sẵn trong script SRT (đoạn i của 2 file cùng giờ): dùng để kéo đoạn canh lệch về đúng chỗ
+        srt_times = None
+        for f, path in ((f_en, p["script"]), (f_vi, p["source"])):
+            t = read_srt_times(os.path.expanduser(path)) if path else None
+            if t and len(t) == len(f):
+                srt_times = t
+                break
         if (en_p and guess_lang(en_p) == "vi" and not (vi_p and guess_lang(vi_p) == "vi")) or \
                 (vi_p and guess_lang(vi_p) != "vi" and not (en_p and guess_lang(en_p) != "vi")):
             en_p, vi_p = vi_p, en_p              # chọn nhầm ô: tự đổi lại
@@ -596,7 +603,10 @@ def do_align():
         JOB["progress"] = 0.05
         wav = asr.extract_wav(p["clip"], os.path.join(d, "audio16k.wav"))
         JOB["progress"] = 0.1
-        if p["vo_lang"] in ("auto", "vi") and en_p and vi_p and \
+        if p["vo_lang"] == "auto" and en_p and vi_p and len(en_p) == len(vi_p):
+            log("Có cả Script ENG và Script VIE → dùng chế độ Song ngữ (người nói tiếng nào cũng ra đúng sub).")
+            p["vo_lang"] = "mixed"
+        elif p["vo_lang"] == "vi" and en_p and vi_p and \
                 sum(1 for x in vi_p if len(x) > 25 and guess_lang([x]) != "vi") >= max(2, len(vi_p) // 20):
             log("Script VIE có nhiều câu tiếng Anh (người nước ngoài nói) → dùng chế độ Song ngữ.")
             p["vo_lang"] = "mixed"
@@ -609,7 +619,7 @@ def do_align():
             if en_p and vi_p:                    # có sẵn 2 transcript EN + VIE dịch song song
                 log(f"Transcript EN: {len(en_p)} đoạn · transcript VIE: {len(vi_p)} đoạn")
                 words = list(tr["words"])
-                res = align_bilingual(en_p, vi_p, words, max_chars)
+                res = align_bilingual(en_p, vi_p, words, max_chars, srt_times)
                 if res["weak"]:                  # đoạn transcript chưa khớp giọng nói: nghe lại khúc đó bằng cả 2 tiếng
                     log(f"Nghe lại {len(res['weak'])} khúc chưa khớp transcript…")
                     fixed = 0
@@ -630,8 +640,11 @@ def do_align():
                         JOB["progress"] = 0.95 + 0.04 * (k + 1) / len(res["weak"])
                     if fixed:
                         log(f"Đã sửa {fixed} khúc.")
-                        res = align_bilingual(en_p, vi_p, words, max_chars)
-                cues = split_one_line(res["cues"], fits, max_dur=ONE_LINE_MAX_DUR)["cues"]
+                        res = align_bilingual(en_p, vi_p, words, max_chars, srt_times)
+                cues, n_snap = snap_to_times(res["cues"], srt_times)
+                if n_snap:
+                    log(f"Script SRT có sẵn timecode: kéo {n_snap} đoạn canh lệch về đúng giờ trong file.")
+                cues = split_one_line(cues, fits, max_dur=ONE_LINE_MAX_DUR)["cues"]
                 for i, c in enumerate(cues, 1):
                     c["id"] = i
                 regions = regions_from_cues(cues)
@@ -710,6 +723,10 @@ def do_align():
         res = align(tgt, words, int(p["style"]["max_chars"]), src, vo_lang)
         cues = [{"id": c["id"], "start": c["start"], "end": c["end"], "text": c["text"],
                  "conf": round(c.get("conf", 0), 2), "para": c["para"]} for c in res["cues"]]
+        if srt_times and len(srt_times) == len(tgt):
+            cues, n_snap = snap_to_times(cues, srt_times)
+            if n_snap:
+                log(f"Script SRT có sẵn timecode: kéo {n_snap} đoạn canh lệch về đúng giờ trong file.")
         cues = split_one_line(cues, one_line_fits(p), max_dur=ONE_LINE_MAX_DUR)["cues"]
         for i, c in enumerate(cues, 1):
             c["id"] = i

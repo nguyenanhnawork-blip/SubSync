@@ -384,7 +384,119 @@ def split_one_line(cues: List[dict], fits, next_id=None, max_dur: Optional[float
 
 
 # ---------------- song ngữ có sẵn 2 transcript song song EN + VIE ----------------
-def align_bilingual(en_paras: List[str], vi_paras: List[str], words: List[dict], max_chars: int) -> dict:
+def snap_to_times(cues: List[dict], times: List[tuple] | None, tol: float = 0.8) -> tuple:
+    """Script là SRT đã có timecode từng đoạn: đoạn nào app canh lệch quá tol giây so với timecode
+    thì đặt lại sub của đoạn đó vào đúng khung giờ trong SRT (chia theo độ dài chữ). Trả (cues, số đoạn đã sửa)."""
+    if not times or not cues:
+        return cues, 0
+    by = {}
+    for c in cues:
+        by.setdefault(c.get("para"), []).append(c)
+    fixed = 0
+    for pi, cs in by.items():
+        if pi is None or not (0 <= pi < len(times)):
+            continue
+        ts, te = times[pi]
+        if te <= ts:
+            continue
+        cs.sort(key=lambda c: c["start"])
+        if abs(cs[0]["start"] - ts) <= tol and abs(cs[-1]["end"] - te) <= 2 * tol:
+            continue
+        fixed += 1
+        lens = [max(1, len(c["text"])) for c in cs]
+        tot, acc = sum(lens), 0
+        for c, ln in zip(cs, lens):
+            c["start"] = round(ts + (te - ts) * acc / tot, 3)
+            acc += ln
+            c["end"] = round(ts + (te - ts) * acc / tot, 3)
+    out = sorted(cues, key=lambda c: c["start"])
+    for i in range(1, len(out)):
+        if out[i]["start"] < out[i - 1]["end"]:
+            out[i - 1]["end"] = max(out[i - 1]["start"] + 0.2, out[i]["start"])
+    return out, fixed
+
+
+def _keep_para_order(cues: List[dict]) -> List[dict]:
+    """Hai nhóm (người nói Việt / người nói Anh) được canh riêng, nên câu không nghe thấy của nhóm này có thể
+    bị đặt chen vào giữa khúc của nhóm kia (vd. đoạn 32 nhảy lên trước đoạn 28). Giữ đúng thứ tự đoạn:
+    sub nằm sai thứ tự được dời về đúng chỗ của đoạn mình, sub bị ép quá ngắn thì giãn ra lấp chỗ trống."""
+    if not cues:
+        return cues
+    cues = sorted(cues, key=lambda c: (c["start"], c["para"]))
+    # dãy con dài nhất có số đoạn không giảm theo thời gian = các sub đúng chỗ
+    n = len(cues)
+    import bisect
+    tails, tails_i, prev = [], [], [-1] * n
+    for i, c in enumerate(cues):
+        k = bisect.bisect_right(tails, c["para"])
+        if k == len(tails):
+            tails.append(c["para"]); tails_i.append(i)
+        else:
+            tails[k] = c["para"]; tails_i[k] = i
+        prev[i] = tails_i[k - 1] if k else -1
+    keep, i = set(), tails_i[-1] if tails_i else -1
+    while i >= 0:
+        keep.add(i); i = prev[i]
+    good = [c for i, c in enumerate(cues) if i in keep]
+    bad = [c for i, c in enumerate(cues) if i not in keep]
+    for c in bad:                             # đặt lại sub lạc: ngay trước / sau các sub cùng đoạn, hoặc vào khe giữa 2 đoạn kề
+        same = [g for g in good if g["para"] == c["para"]]
+        before = [g for g in good if g["para"] < c["para"]]
+        after = [g for g in good if g["para"] > c["para"]]
+        lo = max((g["end"] for g in before), default=0.0)
+        hi = min((g["start"] for g in after), default=lo + 30.0)
+        if same:
+            lo = max(lo, min(g["start"] for g in same) - 6.0)
+            hi = min(hi, max(g["end"] for g in same) + 6.0)
+        c["conf"] = 0.0
+        c["_float"] = True
+        c["start"], c["end"] = lo, hi        # tạm: chia lại thời gian ở dưới
+        good.append(c)
+    good.sort(key=lambda c: (c["para"], c["start"]))
+    # sub cùng đoạn liền nhau: sub lạc lấy chỗ trống quanh nó trong khoảng [lo, hi]
+    out = []
+    for c in good:
+        out.append(c)
+    out.sort(key=lambda c: (c["para"], c.get("_float", False) and 1 or 0, c["start"]))
+    out.sort(key=lambda c: c["para"])
+    # chia lại thời gian cho các nhóm sub lạc: chiếm khe trống giữa sub đứng trước và sub đứng sau
+    i = 0
+    while i < len(out):
+        if not out[i].get("_float"):
+            i += 1
+            continue
+        j = i
+        while j < len(out) and out[j].get("_float"):
+            j += 1
+        a = out[i - 1]["end"] if i > 0 else out[i]["start"]
+        b = out[j]["start"] if j < len(out) else out[i]["end"]
+        if b - a < 0.4 * (j - i):             # không có khe: lấy bớt của sub đứng trước / sau
+            b = max(b, a + 1.2 * (j - i))
+        lens = [max(1, len(out[k]["text"])) for k in range(i, j)]
+        tot, acc = sum(lens), 0
+        for k, ln in zip(range(i, j), lens):
+            out[k]["start"] = a + (b - a) * acc / tot
+            acc += ln
+            out[k]["end"] = a + (b - a) * acc / tot
+            out[k].pop("_float", None)
+        i = j
+    # chồng lấn: cắt sub trước; sub bị ép quá ngắn (< 0.06s/ký tự) thì giãn ra lấp khe phía sau
+    for i in range(1, len(out)):
+        if out[i]["start"] < out[i - 1]["end"]:
+            out[i - 1]["end"] = max(out[i - 1]["start"] + 0.2, out[i]["start"])
+            if out[i]["start"] < out[i - 1]["end"]:
+                out[i]["start"] = out[i - 1]["end"]
+                out[i]["end"] = max(out[i]["end"], out[i]["start"] + 0.2)
+    for i, c in enumerate(out):
+        nxt = out[i + 1]["start"] if i + 1 < len(out) else c["end"] + 3.0
+        need = 0.06 * len(c["text"])
+        if c["end"] - c["start"] < need and nxt > c["end"]:
+            c["end"] = min(nxt, c["start"] + max(need, 1.0))
+    return [c for c in out if c["end"] - c["start"] > 0.05]
+
+
+def align_bilingual(en_paras: List[str], vi_paras: List[str], words: List[dict], max_chars: int,
+                    times: List[tuple] | None = None) -> dict:
     """2 transcript dịch song song (đoạn i của EN = đoạn i của VIE), giọng nói lẫn Việt + Anh.
     words: từ của transcript song ngữ, mỗi từ có "lang".
     Đoạn nói tiếng Việt -> sub ENG lấy chữ từ bản EN; đoạn nói tiếng Anh -> sub VIE lấy chữ từ bản VIE."""
@@ -410,10 +522,17 @@ def align_bilingual(en_paras: List[str], vi_paras: List[str], words: List[dict],
     for i in range(n):
         if max(c_vi[i], c_en[i]) >= 0.15 and abs(c_vi[i] - c_en[i]) >= 0.05:
             spoken[i] = "vi" if c_vi[i] > c_en[i] else "en"
-    for i in range(n):                       # đoạn không rõ: theo đoạn kề gần nhất
+    if times and len(times) == n:            # đoạn không rõ mà script có timecode: xem trong khung giờ đó nghe ra tiếng gì
+        for i in range(n):
+            if spoken[i] is None:
+                ts, te = times[i]
+                ls = [w.get("lang") for w in words if ts - 0.2 <= (w["s"] + w["e"]) / 2 <= te + 0.2]
+                if len(ls) >= 3:
+                    spoken[i] = "vi" if ls.count("vi") * 2 > len(ls) else "en"
+    for i in range(n):                       # còn lại: theo đoạn kề gần nhất (hai bên bằng nhau → đoạn trước, cùng người nói tiếp)
         if spoken[i] is None:
-            near = [(abs(j - i), spoken[j]) for j in range(n) if spoken[j]]
-            spoken[i] = min(near)[1] if near else "vi"
+            near = [(abs(j - i), j > i, spoken[j]) for j in range(n) if spoken[j]]
+            spoken[i] = min(near)[2] if near else "vi"
 
     cues, info = [], {}
     for lang, ws, tgt_all, src_all, track in (("vi", w_vi, en_paras, vi_paras, "en"),
@@ -442,11 +561,7 @@ def align_bilingual(en_paras: List[str], vi_paras: List[str], words: List[dict],
             cues.append({"start": c["start"], "end": c["end"], "text": c["text"], "conf": round(c.get("conf", 0), 2),
                          "para": idx[c["para"]], "track": track, "src_lang": lang,
                          "src": " ".join(heard), "alt": alt_of.get(k, "")})
-    cues.sort(key=lambda c: c["start"])
-    for i in range(1, len(cues)):
-        if cues[i]["start"] < cues[i - 1]["end"]:
-            cues[i - 1]["end"] = max(cues[i - 1]["start"] + 0.2, cues[i]["start"])
-    cues = [c for c in cues if c["end"] - c["start"] > 0.05]
+    cues = _keep_para_order(cues)
     for i, c in enumerate(cues, 1):
         c["id"] = i
     n_untr = 0
@@ -472,6 +587,8 @@ def align_bilingual(en_paras: List[str], vi_paras: List[str], words: List[dict],
         nxt = [span[j][0] for j in range(i + 1, n) if j in span and conf[j] >= 0.35][:1]
         a = prev[0] if prev else 0.0
         b = nxt[0] if nxt else (span[i][1] + 5.0 if i in span else a + 10.0)
+        if times and len(times) == n:        # có timecode: chỉ nghe lại đúng khung giờ của đoạn, không lấn sang đoạn kề
+            a, b = times[i][0] - 0.3, times[i][1] + 0.3
         if b - a > 0.5:
             if weak and a <= weak[-1]["e"] + 0.5:
                 weak[-1]["e"] = max(weak[-1]["e"], b)
