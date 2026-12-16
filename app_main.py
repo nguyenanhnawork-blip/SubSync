@@ -118,7 +118,6 @@ def main():
             MenuAction("Tìm sub…", js("find")),
             MenuSeparator(),
             MenuAction("Toggle ENG / VIE (sub 2 ngôn ngữ)", js("dual")),
-            MenuAction("Ép mọi sub về 1 dòng", js("oneLine")),
         ]),
         Menu("Xem", [
             MenuAction("Phóng to khung xem  (2)", js("zoomIn")),

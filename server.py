@@ -852,10 +852,11 @@ def one_line():
     body = request.json or {}
     if "cues" in body:
         p["cues"] = body["cues"]
-    res = split_one_line(p["cues"], one_line_fits(p), max_dur=ONE_LINE_MAX_DUR)
+    res = split_one_line(p["cues"], one_line_fits(p), max_dur=ONE_LINE_MAX_DUR if body.get("dur") else None)
     p["cues"] = res["cues"]
     save_project()
-    log(f"Ép 1 dòng: tách {res['split']} sub" + (f", bỏ qua {res['skipped']} sub (có định dạng từng chữ / từ quá dài)" if res["skipped"] else ""))
+    if res["split"]:
+        log(f"Ép 1 dòng: tách {res['split']} sub" + (f", bỏ qua {res['skipped']} sub (có định dạng từng chữ / từ quá dài)" if res["skipped"] else ""))
     return jsonify(ok=True, cues=p["cues"], split=res["split"], skipped=res["skipped"])
 
 

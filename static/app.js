@@ -47,9 +47,35 @@ function scheduleSave() {
   $("#savedTag").textContent = "● Đang lưu…"; $("#savedTag").classList.remove("hidden", "ok");
   saveT = setTimeout(async () => {
     await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] });
+    await autoOneLine();
     $("#savedTag").textContent = "● Đã lưu"; $("#savedTag").classList.add("ok");
   }, 600);
 }
+// Luôn giữ mọi sub trên 1 dòng (và không dài quá 5s): sau mỗi lần sửa, sub nào tràn thì tự tách.
+// Không chạy khi đang gõ chữ / đang kéo trên timeline; gõ xong (rời ô chữ) mới tách.
+let fitBusy = false;
+function editingText() {
+  const a = document.activeElement;
+  return !!(a && (a.tagName === "TEXTAREA" || a.isContentEditable));
+}
+async function autoOneLine() {
+  if (!S.project || !S.cues.length || fitBusy || S.drag || editingText()) return;
+  fitBusy = true;
+  try {
+    const before = JSON.stringify(S.cues);
+    const r = await api("/api/one_line", { cues: S.cues });
+    if (!r.ok || !r.split || JSON.stringify(S.cues) !== before) return;   // có sửa mới trong lúc chờ: để lần sau
+    const selId = S.sel >= 0 ? S.cues[S.sel].id : null;
+    S.cues = r.cues;
+    if (selId !== null) S.sel = S.cues.findIndex((c) => c.id === selId);
+    if (isDual()) applyRegions();
+    renderList(); draw(); updateOverlay(true);
+    status(`Tự tách ${r.split} sub cho nằm 1 dòng.`);
+  } finally { fitBusy = false; }
+}
+document.addEventListener("focusout", (e) => {
+  if (S.project && (e.target.tagName === "TEXTAREA" || e.target.isContentEditable)) setTimeout(scheduleSave, 0);
+});
 function changed() { if (isDual()) applyRegions(); renderList(); draw(); updateOverlay(true); scheduleSave(); }
 
 // ---------- font & wrap (giống engine/render.py) ----------
@@ -1129,16 +1155,7 @@ async function importTranslation() {
   toast(`✓ Nhập bảng dịch: ${r.n_text} sub đổi chữ, ${r.n_track} sub đổi track.`);
 }
 $("#btnDual").onclick = () => setDual(!isDual());
-async function oneLine() {
-  if (!S.project || !S.cues.length) return;
-  pushUndo();
-  const r = await api("/api/one_line", { cues: S.cues });
-  if (!r.ok) { S.undo.pop(); return status("Lỗi: " + (r.error || "")); }
-  if (!r.split) { S.undo.pop(); return toast("✓ Mọi sub đã nằm trên 1 dòng."); }
-  S.cues = r.cues; S.sel = -1; changed();
-  toast(`✓ Đã tách ${r.split} sub thành sub 1 dòng` + (r.skipped ? ` · ${r.skipped} sub cần sửa tay (có định dạng từng chữ)` : ""));
-}
-$("#btnOneLine").onclick = oneLine;
+async function oneLine() { await api("/api/save", { cues: S.cues, style: S.style, tracks: S.tracks, regions: S.regions || [] }); await autoOneLine(); }
 
 // ---------- playback loop ----------
 function loop() {
@@ -1762,7 +1779,6 @@ const MENUS = [
     "-",
     { label: "Toggle ENG / VIE (sub 2 ngôn ngữ)", act: () => setDual(!isDual()), on: hasProj },
     { label: "Đổi ENG ⇄ VIE cho sub đang chọn", key: "T", act: () => cycleTrack(), on: () => hasSel() && isDual() },
-    { label: "Ép mọi sub về 1 dòng", act: () => oneLine(), on: () => hasProj() && S.cues.length > 0 },
     "-",
     { label: "Tìm sub…", key: "⌘F", act: () => { showTab("subs"); $("#search").focus(); }, on: hasProj },
     { label: "Sub cần soát tiếp theo", act: () => $("#btnReview").click(), on: hasProj },

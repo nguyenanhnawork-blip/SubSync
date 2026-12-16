@@ -2,6 +2,10 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.7.4
+- Sub **luôn nằm 1 dòng**, không cần bấm nút: sau mỗi lần sửa (gõ chữ xong, nhập bảng dịch, toggle ENG ⇄ VIE, đổi font / cỡ chữ / độ rộng…), sub nào tràn 2 dòng thì tự tách thành nhiều sub 1 dòng, thời gian chia theo độ dài chữ. Bỏ nút **═ 1 dòng**.
+- Đang gõ chữ thì app chưa tách, rời ô chữ mới tách. Sub có định dạng từng chữ (màu / đậm riêng) không tự tách.
+
 ## 1.7.3
 - Sửa lỗi toggle ENG ⇄ VIE chỉ đổi style mà không đổi chữ: sub dựng từ Script ENG + Script VIE giờ giữ cả 2 bản. Bật/tắt khúc VIE trên timeline (hoặc bấm **T**) thì chữ trên video đổi luôn sang bản tiếng Việt / tiếng Anh. Project dựng trước bản này cần bấm **Nghe & dựng sub** lại.
 

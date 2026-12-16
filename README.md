@@ -86,7 +86,7 @@ Cần font **Montserrat** cài trong máy để FCPXML hiển thị đúng. ProR
 Dùng khi clip có nhiều người nói khác tiếng, ví dụ người Việt nói thì hiện sub tiếng Anh, người nước ngoài nói thì hiện sub tiếng Việt.
 1. Màn hình đầu → **Giọng đọc: Song ngữ** → **Nghe & dựng sub**. App nhận tiếng từng đoạn, tự bật khúc **VIE** ở đoạn người nước ngoài nói; chữ lúc này là lời gốc.
    Có sẵn 2 transcript (bản EN và bản VIE của cả clip, chia đoạn giống nhau)? Điền vào 2 ô **Script ENG** / **Script VIE**: sub lấy chữ từ đó, không cần dịch.
-2. Dịch: **Tệp → Xuất bảng dịch (.csv)**, điền cột "Bản dịch", rồi **Tệp → Nhập bảng dịch**. Hoặc sửa tay trong danh sách sub. Bản dịch dài bị 2 dòng thì bấm **═ 1 dòng**.
+2. Dịch: **Tệp → Xuất bảng dịch (.csv)**, điền cột "Bản dịch", rồi **Tệp → Nhập bảng dịch**. Hoặc sửa tay trong danh sách sub. Câu dài tự được tách để sub luôn nằm 1 dòng.
 3. Chỉnh tay trên dải ENG/VIE phía trên hàng sub: kéo trên chỗ ENG để bật khúc VIE, kéo 2 mép để chỉnh, double-click khúc để tắt. Chọn sub rồi bấm **T** để đổi riêng sub đó. Nút **ENG ⇄ VIE** bật/tắt dải cho project bất kỳ.
 4. Xuất: ProRes/Burn-in gộp cả 2 loại sub trên 1 lớp; FCPXML có 2 role **SUB ENG** / **SUB VIE**; SRT ra 2 file `_ENG.srt`, `_VIE.srt`.
 
