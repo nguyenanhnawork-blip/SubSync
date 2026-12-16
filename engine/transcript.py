@@ -79,6 +79,54 @@ def segments_from_words(words: List[dict], max_len: float = 9.0, pause: float = 
     return [s for s in segs if s["text"]]
 
 
+CHAT_FORMAT = """
+Trả lời DUY NHẤT 1 khối code ```json, không giải thích gì thêm, đúng dạng:
+{"items": [{"i": 1, "speaker_lang": "vi", "vi": "…", "en": "…", "skip": false}, …]}
+Phải có đủ mọi "i" từ 1 đến {n}, đúng thứ tự."""
+
+
+def chat_prompt(segs: List[dict], notes: str = "") -> str:
+    """Prompt để dán vào Claude chat (claude.ai): hướng dẫn + lời thoại máy nghe được."""
+    data = [{"i": k + 1, "lang": s["lang"], "start": round(s["s"], 1), "text": s["text"]} for k, s in enumerate(segs)]
+    parts = [SYSTEM, CHAT_FORMAT.replace("{n}", str(len(segs)))]
+    if notes:
+        parts.append("Ghi chú của người dùng (tên riêng, thuật ngữ…):\n" + notes)
+    parts.append(f"Lời thoại ({len(segs)} đoạn):\n```json\n" + json.dumps(data, ensure_ascii=False, indent=0) + "\n```")
+    return "\n\n".join(parts)
+
+
+def parse_reply(segs: List[dict], text: str) -> List[dict]:
+    """Đọc kết quả người dùng dán từ Claude chat → danh sách đoạn {s, e, speaker_lang, vi, en}."""
+    blocks = re.findall(r"```(?:json)?\s*(.*?)```", text, re.S) or [text]
+    items = []
+    for t in blocks:                          # dán nhiều phần (Claude trả 2 lần) cũng được
+        a, b = t.find("{"), t.rfind("}")
+        if a < 0 or b < a:
+            continue
+        try:
+            data = json.loads(t[a:b + 1])
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Kết quả bị thiếu hoặc lỗi định dạng (có thể Claude trả chưa hết): {e.msg}.")
+        items += data.get("items", []) if isinstance(data, dict) else data
+    if not items:
+        raise ValueError("Không thấy kết quả JSON. Hãy copy cả khối code Claude trả về.")
+    by_i = {int(it.get("i", 0)): it for it in items if isinstance(it, dict)}
+    missing = [k + 1 for k in range(len(segs)) if k + 1 not in by_i]
+    if missing:
+        raise ValueError(f"Kết quả thiếu {len(missing)} đoạn (vd. đoạn {missing[0]}). "
+                         f"Nhắn Claude \"trả tiếp phần còn lại\" rồi dán cả 2 phần, hoặc copy lại cho đủ.")
+    out = []
+    for k, s in enumerate(segs):
+        it = by_i[k + 1]
+        vi, en = (it.get("vi") or "").strip(), (it.get("en") or "").strip()
+        if it.get("skip") or not (vi and en):
+            continue
+        out.append({"s": s["s"], "e": s["e"], "speaker_lang": it.get("speaker_lang") or s["lang"], "vi": vi, "en": en})
+    if not out:
+        raise ValueError("Kết quả không có đoạn nào.")
+    return out
+
+
 def make_client(api_key: str | None):
     import anthropic
     return anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()

@@ -649,6 +649,81 @@ def make_transcript():
     return jsonify(ok=True)
 
 
+# cách không cần API key: app nghe → copy prompt sang Claude chat → dán kết quả về
+@app.post("/api/tr_hear")
+def tr_hear():
+    p = STATE["project"]
+    if not p:
+        return jsonify(ok=False, error="Chưa mở clip")
+    notes = ((request.json or {}).get("notes") or "").strip()
+
+    def job():
+        from engine import transcript
+        d = STATE["dir"]
+        wav = asr.extract_wav(p["clip"], os.path.join(d, "audio16k.wav"))
+        JOB["progress"] = 0.05
+
+        def prog(x):
+            JOB["progress"] = 0.05 + 0.9 * x
+        tr = asr.transcribe_mixed(wav, os.path.join(d, "transcript_mixed.json"), MIXED_LANGS, log, prog)
+        segs = transcript.segments_from_words(tr["words"])
+        if not segs:
+            raise RuntimeError("Không nghe được lời thoại nào trong clip.")
+        prompt = transcript.chat_prompt(segs, notes)
+        with open(os.path.join(d, "tr_segments.json"), "w", encoding="utf-8") as f:
+            json.dump({"segs": segs, "prompt": prompt}, f, ensure_ascii=False)
+        log(f"Đã nghe xong: {len(segs)} đoạn lời thoại. Copy sang Claude để sửa lỗi và dịch.")
+        JOB["progress"] = 1.0
+        return {"n": len(segs), "chars": len(prompt)}
+
+    if not run_job("hear", job):
+        return jsonify(ok=False, error="Đang chạy việc khác")
+    return jsonify(ok=True)
+
+
+@app.get("/api/tr_state")
+def tr_state():
+    path = os.path.join(STATE["dir"] or "", "tr_segments.json")
+    if not STATE["project"] or not os.path.isfile(path):
+        return jsonify(ok=True, heard=False)
+    return jsonify(ok=True, heard=True, n=len(json.load(open(path, encoding="utf-8"))["segs"]))
+
+
+@app.post("/api/tr_copy")
+def tr_copy():
+    """Chép prompt vào clipboard của máy (pbcopy chắc ăn hơn clipboard của webview)."""
+    path = os.path.join(STATE["dir"] or "", "tr_segments.json")
+    if not STATE["project"] or not os.path.isfile(path):
+        return jsonify(ok=False, error="Chưa nghe clip.")
+    prompt = json.load(open(path, encoding="utf-8"))["prompt"]
+    if sys.platform == "darwin":
+        subprocess.run(["pbcopy"], input=prompt.encode("utf-8"), check=True)
+        return jsonify(ok=True)
+    return jsonify(ok=True, text=prompt)
+
+
+@app.post("/api/tr_paste")
+def tr_paste():
+    p = STATE["project"]
+    path = os.path.join(STATE["dir"] or "", "tr_segments.json")
+    if not p or not os.path.isfile(path):
+        return jsonify(ok=False, error="Chưa nghe clip.")
+    from engine import transcript
+    segs = json.load(open(path, encoding="utf-8"))["segs"]
+    try:
+        paras = transcript.parse_reply(segs, (request.json or {}).get("text") or "")
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e))
+    en, vi = transcript.save(paras, p["clip"])
+    p["script"], p["source"], p["vo_lang"] = en, vi, "mixed"
+    save_project()
+    n_en = sum(1 for x in paras if x["speaker_lang"] == "en")
+    note = (f"Đã tạo transcript {len(paras)} đoạn ({len(paras) - n_en} đoạn người nói tiếng Việt, "
+            f"{n_en} đoạn tiếng nước ngoài) → {os.path.basename(en)} · {os.path.basename(vi)}")
+    log(note)
+    return jsonify(ok=True, script=en, source=vi, note=note)
+
+
 @app.post("/api/align")
 def do_align():
     p = STATE["project"]

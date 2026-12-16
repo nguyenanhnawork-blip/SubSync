@@ -2,6 +2,11 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.8.1
+- **Tạo transcript không cần API key**: app nghe clip → bấm **📋 Copy cho Claude** → dán vào khung chat Claude bạn đang dùng → copy kết quả dán lại vào app. App tự ghi 2 file transcript ENG + VIE cạnh clip và dựng sub song ngữ. Không cần tài khoản hay chi phí thêm.
+- Claude trả lời làm nhiều phần (clip dài) thì dán cả các phần, app tự ghép. Thiếu đoạn nào app báo rõ.
+- Cách dùng API key vẫn còn, nằm trong mục **Có API key Claude?** của hộp thoại.
+
 ## 1.8.0
 - **Tạo transcript ENG + VIE ngay trong app**: nút **✨ Tạo transcript ENG + VIE từ giọng nói…** ở màn hình mở clip. App nghe lời thoại, Claude sửa lỗi nghe và dịch, rồi ghi `_transcript_ENG.srt` + `_transcript_VIE.srt` cạnh clip và dựng sub song ngữ luôn. Không cần tự làm transcript nữa.
 - Cần API key Claude (dán 1 lần, lưu trong Keychain). Có ô ghi chú tên dự án, thuật ngữ để dịch đúng.

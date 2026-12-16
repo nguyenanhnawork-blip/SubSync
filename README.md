@@ -92,13 +92,13 @@ Dùng khi clip có nhiều người nói khác tiếng, ví dụ người Việt
 
 ## Tạo transcript ENG + VIE từ giọng nói
 
-Chưa có script thì bấm **✨ Tạo transcript ENG + VIE từ giọng nói…** ở màn hình mở clip.
+Chưa có script thì bấm **✨ Chưa có script? Tạo transcript ENG + VIE từ giọng nói…** ở màn hình mở clip.
 
-1. App nghe toàn bộ lời thoại (Whisper, chạy trên máy).
-2. Claude sửa lỗi nghe, chép đúng lời người nói, rồi dịch sang ngôn ngữ còn lại.
-3. App ghi 2 file `<tên clip>_transcript_ENG.srt` và `_transcript_VIE.srt` cạnh clip (không ghi đè file có sẵn) và dựng sub song ngữ luôn.
+1. **Nghe clip**: app nghe toàn bộ lời thoại (Whisper, chạy trên máy). Có thể ghi chú trước tên dự án, thuật ngữ.
+2. **📋 Copy cho Claude**: dán vào một cuộc chat mới với Claude (claude.ai hoặc app Claude), gửi, chờ trả lời xong rồi bấm Copy ở khối code.
+3. Dán kết quả vào app, bấm **Tạo transcript & dựng sub**. App ghi `<tên clip>_transcript_ENG.srt` và `_transcript_VIE.srt` cạnh clip (không ghi đè file có sẵn) và dựng sub song ngữ luôn.
 
-Cần API key Claude: lấy tại platform.claude.com → API keys (tài khoản Claude Console, tính phí theo lượt dùng, khác gói claude.ai). Key lưu trong Keychain của máy. Clip 8 phút tốn khoảng 0,1–0,3 USD. Ô **Ghi chú cho người dịch** giúp Claude viết đúng tên dự án, tên người, thuật ngữ.
+Không cần tài khoản hay chi phí thêm. Ai có API key Claude (Claude Console) thì mở mục **Có API key Claude?** để app dịch tự động, không cần copy – dán.
 
 ## Cập nhật
 Mỗi lần mở, app kiểm tra bản mới trên GitHub (kiểm tra lại mỗi 6 giờ). Khi có bản mới, một thông báo hiện ở đầu màn hình:

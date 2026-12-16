@@ -243,3 +243,11 @@ body.resizing video{pointer-events:none}
 #trDlg input#trKey{flex:1}
 #trDlg textarea{width:100%;box-sizing:border-box;resize:vertical;background:var(--bg,#0e1117);color:inherit;border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit}
 #trMsg.err{color:#ff7b72}
+#trDlg .trstep{display:flex;gap:12px;align-items:flex-start;margin:12px 0}
+#trDlg .trstep>b{flex:none;width:22px;height:22px;border-radius:50%;background:var(--line);display:grid;place-items:center;font-size:12px}
+#trDlg .trstep>div{flex:1}
+#trDlg .trstep.off{opacity:.4;pointer-events:none}
+#trDlg .trstep .note{margin:6px 0 0}
+#trDlg #trReply{margin-bottom:8px}
+#trDlg details{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+#trDlg summary{cursor:pointer}

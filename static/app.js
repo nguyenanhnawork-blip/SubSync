@@ -1338,12 +1338,63 @@ async function trRefreshKey(forceEdit) {
   $("#trKeyState").textContent = k.has ? "đang dùng " + k.masked : "chưa có";
   return k.has;
 }
-$("#btnMakeTr").onclick = async () => {
+async function trEnsureClip() {
   const want = $("#inClip").value.trim();
-  if (!want && !S.project) return status("Chọn clip trước.");
-  $("#trMsg").textContent = ""; $("#trMsg").classList.remove("err"); $("#trKey").value = "";
-  await trRefreshKey(false);
+  if (want && (!S.project || S.project.clip !== want || document.body.classList.contains("noproj"))) {
+    if (!(await openClip({ noPoll: true }))) return false;
+    for (let k = 0; k < 900; k++) {
+      const j = await api("/api/status");
+      if (!j.running) break;
+      status("⏳ Đang chuẩn bị clip… " + Math.round(j.elapsed) + "s");
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  if (!S.project) { status("Chọn clip trước."); return false; }
+  return true;
+}
+function trMsg(t, err) { $("#trMsg").textContent = t; $("#trMsg").classList.toggle("err", !!err); }
+async function trShow() {
+  const st = S.project && !document.body.classList.contains("noproj") ? await api("/api/tr_state") : { heard: false };
+  $("#trHearState").textContent = st.heard ? `✓ Đã nghe: ${st.n} đoạn` : "";
+  $("#btnTrHear").textContent = st.heard ? "Nghe lại" : "Nghe clip";
+  $("#btnTrHear").classList.toggle("primary", !st.heard);
+  $("#trStep2").classList.toggle("off", !st.heard);
+  $("#trStep3").classList.toggle("off", !st.heard);
   $("#trDlg").classList.remove("hidden");
+}
+$("#btnMakeTr").onclick = async () => {
+  if (!$("#inClip").value.trim() && !S.project) return status("Chọn clip trước.");
+  trMsg(""); $("#trKey").value = "";
+  await trRefreshKey(false);
+  await trShow();
+};
+$("#btnTrHear").onclick = async () => {
+  if (!(await trEnsureClip())) return;
+  const r = await api("/api/tr_hear", { notes: $("#trNotes").value });
+  if (!r.ok) return trMsg(r.error, true);
+  $("#trDlg").classList.add("hidden");
+  pollJob();
+};
+$("#btnTrCopy").onclick = async () => {
+  const r = await api("/api/tr_copy", {});
+  if (!r.ok) return trMsg(r.error, true);
+  if (r.text) { try { await navigator.clipboard.writeText(r.text); } catch (e) { return trMsg("Không copy được: " + e, true); } }
+  trMsg("✓ Đã copy. Dán vào khung chat Claude (⌘V) rồi gửi.");
+};
+$("#btnTrOpenClaude").onclick = () => api("/api/open_url", { url: "https://claude.ai/new" });
+$("#btnTrPaste").onclick = async () => {
+  const text = $("#trReply").value;
+  if (!text.trim()) return trMsg("Dán kết quả của Claude vào ô trên trước.", true);
+  const r = await api("/api/tr_paste", { text });
+  if (!r.ok) return trMsg(r.error, true);
+  $("#trDlg").classList.add("hidden"); $("#trReply").value = "";
+  $("#inScript").value = r.script; $("#inSource").value = r.source; $("#inLang").value = "mixed";
+  $("#alignNote").textContent = r.note;
+  toast("✓ Đã tạo transcript, đang dựng sub…");
+  const a = await api("/api/align", { script: r.script, source: r.source, vo_lang: "mixed", style: S.style });
+  if (!a.ok) return status(a.error);
+  if (S.cues.length) pushUndo();
+  pollJob();
 };
 $("#btnTrKeyEdit").onclick = () => trRefreshKey(true);
 $("#trKeyLink").onclick = (e) => { e.preventDefault(); api("/api/open_url", { url: e.currentTarget.href }).catch(() => window.open(e.currentTarget.href)); };
@@ -1358,17 +1409,7 @@ $("#btnTrKeySave").onclick = async () => {
 };
 $("#btnTrGo").onclick = async () => {
   if ($("#trKey").value.trim()) { await $("#btnTrKeySave").onclick(); if ($("#trMsg").classList.contains("err")) return; }
-  const want = $("#inClip").value.trim();
-  if (want && (!S.project || S.project.clip !== want || document.body.classList.contains("noproj"))) {
-    if (!(await openClip({ noPoll: true }))) return;
-    for (let k = 0; k < 900; k++) {
-      const j = await api("/api/status");
-      if (!j.running) break;
-      status("⏳ Đang chuẩn bị clip… " + Math.round(j.elapsed) + "s");
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  }
-  if (!S.project) return status("Chọn clip trước.");
+  if (!(await trEnsureClip())) return;
   const r = await api("/api/make_transcript", { notes: $("#trNotes").value });
   if (!r.ok) {
     $("#trMsg").classList.add("err"); $("#trMsg").textContent = r.error;
@@ -1388,7 +1429,7 @@ async function pollJob() {
     const j = await api("/api/status");
     const last = j.log[j.log.length - 1] || "";
     status(`${j.running ? "⏳ " : ""}${last}  ${j.running ? "(" + Math.round(j.elapsed) + "s)" : ""}`, j.progress);
-    const showBusy = j.running && (j.name === "align" || j.name === "replace" || j.name === "transcript");
+    const showBusy = j.running && ["align", "replace", "transcript", "hear"].includes(j.name);
     $("#busyTitle").textContent = j.name === "replace" ? "Đang so 2 bản clip…" : j.name === "transcript" ? "Đang tạo transcript ENG + VIE…" : "Đang nghe giọng đọc…";
     $("#busy").classList.toggle("hidden", !showBusy);
     if (showBusy) {
@@ -1408,6 +1449,8 @@ async function pollJob() {
         document.body.classList.remove("setupopen");
         setTimeout(resizeCanvas, 0);
         changed();
+      } else if (j.name === "hear" && j.result) {
+        await trShow(); trMsg("✓ Nghe xong. Bấm Copy cho Claude ở bước 2.");
       } else if (j.name === "transcript" && j.result) {
         $("#inScript").value = j.result.script; $("#inSource").value = j.result.source; $("#inLang").value = "mixed";
         $("#alignNote").textContent = j.result.note;
