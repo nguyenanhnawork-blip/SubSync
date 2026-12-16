@@ -2,6 +2,11 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.7.6
+- Sửa lỗi sub **VIE** không bấm, không kéo giãn, không dời được trên timeline (chỉ sub ENG làm được).
+- Phím **M** gộp được sub ENG với sub VIE kề nhau: sub sau tự lấy bản cùng ngôn ngữ với sub đầu.
+- Kéo mép sub lấn sang sub bên cạnh thì cắt bớt sub đó (giữ tối thiểu 2 frame), thay vì bị chặn lại. Kéo lùi lại thì sub bên cạnh trả về như cũ.
+
 ## 1.7.5
 - Sửa sub song ngữ bị xếp sai thứ tự: câu chưa nghe rõ của người nói tiếng Việt có thể chen vào giữa khúc người nước ngoài nói (vd. "Shallow water…" nhảy lên 2:31, đẩy sub "Khi thời tiết quá xấu…" còn 0.3s). Giờ các đoạn luôn giữ đúng thứ tự.
 - Script là file **.srt có timecode**: đoạn nào app canh lệch so với timecode trong file thì tự kéo về đúng giờ. Khi nghe lại khúc khó, app chỉ nghe trong khung giờ của đoạn đó.

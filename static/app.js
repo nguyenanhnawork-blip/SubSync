@@ -843,7 +843,6 @@ function hit(x, y) {
   if (lane < 0) return null;
   // 1) sub chứa đúng vị trí chuột: chỉ bắt mép NẰM BÊN TRONG sub đó, không lấn sang sub bên cạnh
   for (let i = 0; i < S.cues.length; i++) {
-    if (laneOf(S.cues[i]) !== lane) continue;
     const x0 = t2x(S.cues[i].start), x1 = t2x(S.cues[i].end);
     if (x >= x0 && x <= x1) {
       const edge = Math.max(2, Math.min(8, (x1 - x0) / 4));
@@ -855,7 +854,6 @@ function hit(x, y) {
   // 2) đang ở khoảng trống: bắt mép gần nhất trong 6px
   let best = null;
   S.cues.forEach((c, i) => {
-    if (laneOf(c) !== lane) return;
     for (const [mode, t] of [["in", c.start], ["out", c.end]]) {
       const d = Math.abs(x - t2x(t));
       if (d <= 6 && (!best || d < best.d)) best = { i, mode, d };
@@ -895,8 +893,10 @@ canvas.addEventListener("mousedown", (e) => {
     const c = S.cues[h.i];
     const nb = h.mode === "in" ? S.cues[h.i - 1] : h.mode === "out" ? S.cues[h.i + 1] : null;
     const touching = nb && Math.abs((h.mode === "in" ? nb.end : nb.start) - (h.mode === "in" ? c.start : c.end)) < 1.5 / S.fps;
+    const pv = S.cues[h.i - 1], nx = S.cues[h.i + 1];
     S.drag = { ...h, x0: x, s0: c.start, e0: c.end, moved: false, roll: e.altKey && touching,
-               nb, nbS: nb && nb.start, nbE: nb && nb.end };
+               nb, nbS: nb && nb.start, nbE: nb && nb.end,
+               pvE: pv && pv.end, pvS: pv && pv.start, nxS: nx && nx.start, nxE: nx && nx.end };
     select(h.i, false);
   } else {
     S.drag = { mode: "scrub" };
@@ -932,9 +932,15 @@ window.addEventListener("mousemove", (e) => {
     s = Math.max(lo, Math.min(hi - len, s));
     c.start = s; c.end = snap(s + len);
   } else if (d.mode === "in") {
-    c.start = Math.max(lo, Math.min(c.end - minD, snap(d.s0 + dt)));
+    // kéo mép trái lấn sang sub trước: cắt bớt đuôi sub trước (giữ tối thiểu 2 frame), kéo lùi lại thì trả về như cũ
+    const floor = prev ? d.pvS + minD : 0;
+    c.start = Math.max(floor, Math.min(c.end - minD, snap(d.s0 + dt)));
+    if (prev) prev.end = Math.min(d.pvE, c.start);
   } else {
-    c.end = Math.min(hi, Math.max(c.start + minD, snap(d.e0 + dt)));
+    // kéo mép phải lấn sang sub sau: cắt bớt đầu sub sau
+    const ceil = next ? d.nxE - minD : S.dur || 1e9;
+    c.end = Math.min(ceil, Math.max(c.start + minD, snap(d.e0 + dt)));
+    if (next) next.start = Math.max(d.nxS, c.end);
   }
   draw(); updateOverlay(true);
 });
@@ -1035,10 +1041,9 @@ function splitCue() {
 function mergeCue() {
   const i = S.sel;
   if (i < 0 || i >= S.cues.length - 1) return;
-  if (isDual() && laneOf(S.cues[i]) !== laneOf(S.cues[i + 1]))
-    return status("Sub sau nằm ở track khác, không gộp được. Đổi track trước (T).");
   pushUndo();
   const a = S.cues[i], b = S.cues[i + 1];
+  if (isDual() && a.track !== b.track && b.alt) [b.text, b.alt] = [b.alt, b.text];   // khác ENG/VIE: lấy bản cùng ngôn ngữ với sub đầu
   a.text = (a.text.trim() + " " + b.text.trim()).trim();
   if (a.src || b.src) a.src = ((a.src || "") + " " + (b.src || "")).trim();
   if (a.alt || b.alt) a.alt = ((a.alt || "") + " " + (b.alt || "")).trim();
