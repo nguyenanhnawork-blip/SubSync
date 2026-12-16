@@ -1155,14 +1155,7 @@ function refreshStartButtons() {
   $("#btnOpen").disabled = !has;
 }
 $("#inClip").addEventListener("input", refreshStartButtons);
-function syncScriptLabels() {              // chế độ song ngữ: 2 ô = transcript EN + VIE
-  const mixed = $("#inLang").value === "mixed";
-  $("#lbScript").innerHTML = mixed ? "Transcript EN <small>tuỳ chọn</small>" : "Script sub <small>tuỳ chọn</small>";
-  $("#lbSource").innerHTML = mixed ? "Transcript VIE <small>tuỳ chọn</small>" : "Script giọng đọc <small>tuỳ chọn</small>";
-  $("#inScript").placeholder = mixed ? "Bản tiếng Anh của cả clip (.docx / .txt / .srt)" : ".docx / .txt / .srt. Để trống = tự transcript giọng đọc";
-  $("#inSource").placeholder = mixed ? "Bản tiếng Việt, chia đoạn giống bản EN. Để trống cả 2 = tự nghe" : "Cùng ngôn ngữ voice, cùng số đoạn với script sub";
-}
-$("#inLang").addEventListener("change", syncScriptLabels);
+function syncScriptLabels() {}   // 2 ô script luôn là ENG / VIE
 async function saveProjectFile(asNew) {
   if (!S.project) return;
   clearTimeout(saveT);

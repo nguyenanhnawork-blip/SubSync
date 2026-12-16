@@ -235,3 +235,4 @@ body.resizing video{pointer-events:none}
 .cue .src{grid-column:2;color:var(--muted);font-size:11.5px;font-style:italic;opacity:.85}
 .dualbtn b{color:#9fe3c8;font-weight:700;margin-left:3px}
 .dualbtn,#btnOneLine{white-space:nowrap}
+.scripthint{margin:-2px 0 8px;font-size:12px;line-height:1.45;padding-left:178px}

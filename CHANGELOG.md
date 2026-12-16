@@ -2,6 +2,10 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.7.1
+- Màn hình đầu: 2 ô script giờ luôn là **Script ENG** và **Script VIE** (đều tuỳ chọn). Có 1 script thì sub theo script đó. Có cả 2 thì sub là ngôn ngữ khác giọng đọc (giọng Việt → sub ENG), bản còn lại giúp căn thời gian chính xác hơn. Giọng đọc **Song ngữ** dùng cả 2 để hiện sub ENG / VIE theo người nói. Chọn nhầm ô thì app tự đổi lại.
+- Sub dựng từ script cũng tự tách cho nằm 1 dòng và không dài quá 5 giây.
+
 ## 1.7.0
 - Giọng đọc **Song ngữ** nhận được **2 transcript EN + VIE** có sẵn: ở màn hình đầu, 2 ô script đổi thành **Transcript EN** và **Transcript VIE** (.docx / .txt / .srt, 2 file chia đoạn giống nhau). App tự nghe đoạn nào người Việt nói (sub ENG lấy chữ từ bản EN) và đoạn nào người nước ngoài nói (sub VIE lấy chữ từ bản VIE), rồi tự bật khúc VIE. Chọn nhầm ô thì app tự đổi lại.
 - Đoạn transcript chưa khớp giọng nói được nghe lại riêng bằng cả tiếng Việt và tiếng Anh để căn thời gian chính xác hơn.

@@ -127,8 +127,8 @@ def index():
 @app.post("/api/pick")
 def pick():
     kind = request.json.get("kind", "clip")
-    prompt = {"clip": "Chọn clip final", "script": "Chọn script sub (ngôn ngữ hiển thị)",
-              "source": "Chọn script giọng đọc (cùng ngôn ngữ voice)",
+    prompt = {"clip": "Chọn clip final", "script": "Chọn script tiếng Anh (ENG)",
+              "source": "Chọn script tiếng Việt (VIE)",
               "font": "Chọn file font (.ttf / .otf), ví dụ trong ~/Library/Fonts"}.get(kind, "Chọn file")
     if platform.system() != "Darwin":
         return jsonify(ok=False, error="Hộp chọn file chỉ có trên macOS. Hãy dán đường dẫn.")
@@ -573,18 +573,26 @@ def do_align():
     p["vo_lang"] = body.get("vo_lang", "auto")
     if body.get("style"):
         p["style"] = merged(body["style"])
-    if p["script"] and not os.path.isfile(os.path.expanduser(p["script"])):
-        return jsonify(ok=False, error="Không thấy file script: " + p["script"])
+    for k in ("script", "source"):
+        if p[k] and not os.path.isfile(os.path.expanduser(p[k])):
+            return jsonify(ok=False, error="Không thấy file script: " + p[k])
     save_project()
 
     def job():
         d = STATE["dir"]
-        tgt = read_paragraphs(os.path.expanduser(p["script"])) if p["script"] else []
-        src = read_paragraphs(os.path.expanduser(p["source"])) if p["source"] else None
-        if tgt:
-            log(f"Script sub: {len(tgt)} đoạn ({guess_lang(tgt)})" + (f" · script giọng đọc: {len(src)} đoạn" if src else ""))
+        # 2 ô script: ENG (p["script"]) và VIE (p["source"]); vai trò (sub hay giọng đọc) tự chia theo ngôn ngữ
+        f_en = read_paragraphs(os.path.expanduser(p["script"])) if p["script"] else []
+        f_vi = read_paragraphs(os.path.expanduser(p["source"])) if p["source"] else []
+        en_p, vi_p = f_en, f_vi
+        if (en_p and guess_lang(en_p) == "vi" and not (vi_p and guess_lang(vi_p) == "vi")) or \
+                (vi_p and guess_lang(vi_p) != "vi" and not (en_p and guess_lang(en_p) != "vi")):
+            en_p, vi_p = vi_p, en_p              # chọn nhầm ô: tự đổi lại
+        if en_p or vi_p:
+            log("Script: " + " · ".join(x for x in (f"ENG {len(en_p)} đoạn" if en_p else "",
+                                                     f"VIE {len(vi_p)} đoạn" if vi_p else "") if x))
         else:
             log("Không có script → tự transcript giọng đọc thành sub cùng ngôn ngữ.")
+        tgt, src = en_p or vi_p, None          # tạm; chia vai lại sau khi biết giọng đọc
         JOB["progress"] = 0.05
         wav = asr.extract_wav(p["clip"], os.path.join(d, "audio16k.wav"))
         JOB["progress"] = 0.1
@@ -594,10 +602,7 @@ def do_align():
             tr = asr.transcribe_mixed(wav, os.path.join(d, "transcript_mixed.json"), MIXED_LANGS, log, prog)
             max_chars = int(p["style"]["max_chars"])
             fits = one_line_fits(p)
-            if tgt and src:                      # có sẵn 2 transcript EN + VIE dịch song song
-                en_p, vi_p = tgt, src
-                if guess_lang(en_p) == "vi" and guess_lang(vi_p) != "vi":
-                    en_p, vi_p = vi_p, en_p          # chọn nhầm ô: tự đổi lại
+            if en_p and vi_p:                    # có sẵn 2 transcript EN + VIE dịch song song
                 log(f"Transcript EN: {len(en_p)} đoạn · transcript VIE: {len(vi_p)} đoạn")
                 words = list(tr["words"])
                 res = align_bilingual(en_p, vi_p, words, max_chars)
@@ -632,8 +637,8 @@ def do_align():
                 log(p["align_note"])
                 JOB["progress"] = 1.0
                 return {"cues": p["cues"], "tracks": p["tracks"], "regions": p["regions"], "note": p["align_note"]}
-            if tgt or src:
-                log("Chế độ song ngữ cần cả transcript EN và VIE; mới có 1 file nên bỏ qua, tự nghe giọng nói.")
+            if en_p or vi_p:
+                log("Chế độ song ngữ cần cả script ENG và VIE; mới có 1 file nên bỏ qua, tự nghe giọng nói.")
             cues = []
             for b in tr["blocks"]:
                 bw = [w for w in tr["words"] if w["lang"] == b["lang"] and b["s"] - 0.1 <= (w["s"] + w["e"]) / 2 <= b["e"] + 0.1]
@@ -671,9 +676,15 @@ def do_align():
             JOB["progress"] = 1.0
             return {"cues": p["cues"], "tracks": p["tracks"], "regions": p["regions"], "note": p["align_note"]}
         lang = None if p["vo_lang"] == "auto" else p["vo_lang"]
-        prompt_src = " ".join(src or tgt)
+        prompt_src = " ".join((vi_p if lang == "vi" else en_p if lang == "en" else []) or vi_p or en_p)
         tr = asr.transcribe(wav, os.path.join(d, "transcript.json"), lang, "transcribe", prompt_src, log)
         vo_lang = tr["language"]
+        # chia vai: sub = ngôn ngữ khác giọng đọc (nếu có), script cùng ngôn ngữ giọng đọc dùng để căn thời gian
+        if en_p and vi_p:
+            tgt, src = (en_p, vi_p) if vo_lang == "vi" else (vi_p, en_p)
+            log(f"Giọng đọc '{vo_lang}' → sub {'ENG' if vo_lang == 'vi' else 'VIE'}, script còn lại dùng để căn thời gian.")
+        else:
+            tgt, src = en_p or vi_p, None
         JOB["progress"] = 0.75
         if not tgt:
             res = cues_from_words(tr["words"], int(p["style"]["max_chars"]), ONE_LINE_MAX_DUR, fits=one_line_fits(p))
@@ -693,8 +704,12 @@ def do_align():
             words = trx["words"]
         JOB["progress"] = 0.95
         res = align(tgt, words, int(p["style"]["max_chars"]), src, vo_lang)
-        p["cues"] = [{"id": c["id"], "start": c["start"], "end": c["end"], "text": c["text"],
-                      "conf": round(c.get("conf", 0), 2), "para": c["para"]} for c in res["cues"]]
+        cues = [{"id": c["id"], "start": c["start"], "end": c["end"], "text": c["text"],
+                 "conf": round(c.get("conf", 0), 2), "para": c["para"]} for c in res["cues"]]
+        cues = split_one_line(cues, one_line_fits(p), max_dur=ONE_LINE_MAX_DUR)["cues"]
+        for i, c in enumerate(cues, 1):
+            c["id"] = i
+        p["cues"] = cues
         p["align_note"] = f"[{res['mode']}] {res['note']}"
         save_project()
         log(f"Đã dựng {len(p['cues'])} sub. {res['note']}")

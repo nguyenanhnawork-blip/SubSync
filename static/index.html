@@ -51,15 +51,16 @@
       <button id="btnProjSaveAs" class="small" title="Lưu thành bản mới, ví dụ _v2, _v3 (⇧⌘S)">Lưu thành bản mới…</button>
     </div>
     <div class="row">
-      <label id="lbScript">Script sub <small>tuỳ chọn</small></label>
-      <input id="inScript" placeholder=".docx / .txt / .srt. Để trống = tự transcript giọng đọc">
+      <label id="lbScript">Script ENG <small>tuỳ chọn</small></label>
+      <input id="inScript" placeholder="Bản tiếng Anh (.docx / .txt / .srt)">
       <button data-pick="script">Chọn…</button>
     </div>
     <div class="row">
-      <label id="lbSource">Script giọng đọc <small>tuỳ chọn</small></label>
-      <input id="inSource" placeholder="Cùng ngôn ngữ voice, cùng số đoạn với script sub">
+      <label id="lbSource">Script VIE <small>tuỳ chọn</small></label>
+      <input id="inSource" placeholder="Bản tiếng Việt, chia đoạn giống bản ENG">
       <button data-pick="source">Chọn…</button>
     </div>
+    <p class="note scripthint">Có 1 script: sub theo script đó. Có cả 2: sub là ngôn ngữ khác giọng đọc (giọng Việt → sub ENG), bản còn lại giúp căn thời gian chính xác hơn. Giọng đọc <b>Song ngữ</b>: người Việt nói hiện sub ENG, người nước ngoài nói hiện sub VIE. Để trống cả 2 = tự nghe giọng đọc.</p>
     <div class="row">
       <label>Giọng đọc</label>
       <select id="inLang">
