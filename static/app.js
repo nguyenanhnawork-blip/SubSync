@@ -570,7 +570,11 @@ const regionAt = (t) => S.regions.findIndex((r) => t >= r.s && t <= r.e);
 const subLangAt = (t) => (regionAt(t) >= 0 ? "VIE" : "ENG");
 function applyRegions() {
   if (!isDual()) return;
-  S.cues.forEach((c) => { c.track = regionAt((c.start + c.end) / 2) >= 0 ? S.tracks[1].id : S.tracks[0].id; });
+  S.cues.forEach((c) => {
+    const t = regionAt((c.start + c.end) / 2) >= 0 ? S.tracks[1].id : S.tracks[0].id;
+    if (c.track && c.track !== t && c.alt) [c.text, c.alt] = [c.alt, c.text];   // đổi ENG ⇄ VIE: đổi luôn chữ
+    c.track = t;
+  });
 }
 function normRegions(join = 0.05) {
   S.regions.sort((a, b) => a.s - b.s);
@@ -995,6 +999,10 @@ function splitCue() {
   const right = serialize(m.p.slice(cut), m.a.slice(cut));
   const a = { ...c, end: t, text: left || c.text, style: c.style ? { ...c.style } : undefined };
   const b = { ...c, id: Date.now(), start: t, text: right || "…", style: c.style ? { ...c.style } : undefined };
+  if (c.alt) {                               // bản ngôn ngữ còn lại: cắt theo cùng tỉ lệ
+    const aw = c.alt.split(/\s+/), n = Math.round(aw.length * (starts.length >= 2 ? k / starts.length : 1));
+    a.alt = aw.slice(0, n).join(" "); b.alt = aw.slice(n).join(" ");
+  }
   S.cues.splice(i, 1, a, b);
   S.sel = i + 1; changed();
 }
@@ -1007,6 +1015,7 @@ function mergeCue() {
   const a = S.cues[i], b = S.cues[i + 1];
   a.text = (a.text.trim() + " " + b.text.trim()).trim();
   if (a.src || b.src) a.src = ((a.src || "") + " " + (b.src || "")).trim();
+  if (a.alt || b.alt) a.alt = ((a.alt || "") + " " + (b.alt || "")).trim();
   a.end = b.end;
   a.conf = Math.min(a.conf ?? 1, b.conf ?? 1);
   S.cues.splice(i + 1, 1);

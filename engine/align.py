@@ -359,6 +359,7 @@ def split_one_line(cues: List[dict], fits, next_id=None, max_dur: Optional[float
         weights = [max(1, len(t)) for t in texts]
         tot, dur = sum(weights), c["end"] - c["start"]
         src_words = (c.get("src") or "").split()
+        alt_words = (c.get("alt") or "").split()
         t0, acc_w = c["start"], 0
         for k, t in enumerate(texts):
             acc_w += weights[k]
@@ -372,6 +373,10 @@ def split_one_line(cues: List[dict], fits, next_id=None, max_dur: Optional[float
                 a = round(len(src_words) * (acc_w - weights[k]) / tot)
                 b = round(len(src_words) * acc_w / tot)
                 nc["src"] = " ".join(src_words[a:b])
+            if alt_words:
+                a = round(len(alt_words) * (acc_w - weights[k]) / tot)
+                b = round(len(alt_words) * acc_w / tot)
+                nc["alt"] = " ".join(alt_words[a:b])
             out.append(nc)
             t0 = t1
         n_split += 1
@@ -418,11 +423,25 @@ def align_bilingual(en_paras: List[str], vi_paras: List[str], words: List[dict],
         if not idx or not ws:
             continue
         res = align([tgt_all[i] for i in idx], ws, max_chars, [src_all[i] for i in idx], lang)
-        for c in res["cues"]:
+        # bản ngôn ngữ còn lại cho từng sub (để toggle ENG ⇄ VIE đổi luôn chữ): cắt đoạn nguồn theo tỉ lệ chữ
+        alt_of = {}
+        by_para = {}
+        for k, c in enumerate(res["cues"]):
+            by_para.setdefault(c["para"], []).append(k)
+        for pi, ks in by_para.items():
+            src_words = src_all[idx[pi]].split()
+            lens = [max(1, len(res["cues"][k]["text"])) for k in ks]
+            tot, acc = sum(lens), 0
+            for k, ln in zip(ks, lens):
+                a = round(len(src_words) * acc / tot)
+                acc += ln
+                b = round(len(src_words) * acc / tot)
+                alt_of[k] = " ".join(src_words[a:b])
+        for k, c in enumerate(res["cues"]):
             heard = [w["w"].strip() for w in ws if c["start"] - 0.05 <= (w["s"] + w["e"]) / 2 <= c["end"] + 0.05]
             cues.append({"start": c["start"], "end": c["end"], "text": c["text"], "conf": round(c.get("conf", 0), 2),
                          "para": idx[c["para"]], "track": track, "src_lang": lang,
-                         "src": " ".join(heard)})
+                         "src": " ".join(heard), "alt": alt_of.get(k, "")})
     cues.sort(key=lambda c: c["start"])
     for i in range(1, len(cues)):
         if cues[i]["start"] < cues[i - 1]["end"]:

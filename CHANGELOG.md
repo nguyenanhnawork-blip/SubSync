@@ -2,6 +2,9 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.7.3
+- Sửa lỗi toggle ENG ⇄ VIE chỉ đổi style mà không đổi chữ: sub dựng từ Script ENG + Script VIE giờ giữ cả 2 bản. Bật/tắt khúc VIE trên timeline (hoặc bấm **T**) thì chữ trên video đổi luôn sang bản tiếng Việt / tiếng Anh. Project dựng trước bản này cần bấm **Nghe & dựng sub** lại.
+
 ## 1.7.2
 - Tab **Style** có thêm **Sub ENG** và **Sub VIE** (khi bật toggle ENG ⇄ VIE): chỉnh font, màu, card riêng cho từng loại sub. Đổi khúc ENG ⇄ VIE trên timeline thì sub tự đổi sang style của loại mới. Xuất ProRes / Burn-in / FCPXML đều theo style riêng này.
 - Sửa sub bị vào sớm ở đầu clip có nhạc nền: Whisper nghe nhạc thành câu "Hãy subscribe…" làm lệch sub đầu tiên (giọng Tiếng Việt / Tự nhận). Giờ câu bịa bị lọc và khúc đó được nghe lại.
