@@ -1329,6 +1329,56 @@ $("#btnAlign").onclick = async () => {
   pollJob();
 };
 
+// ---------- tạo transcript ENG + VIE ----------
+async function trRefreshKey(forceEdit) {
+  const k = await api("/api/claude_key");
+  const show = forceEdit || !k.has;
+  $("#trKeyBox").classList.toggle("hidden", !show);
+  $("#btnTrKeyEdit").classList.toggle("hidden", show);
+  $("#trKeyState").textContent = k.has ? "đang dùng " + k.masked : "chưa có";
+  return k.has;
+}
+$("#btnMakeTr").onclick = async () => {
+  const want = $("#inClip").value.trim();
+  if (!want && !S.project) return status("Chọn clip trước.");
+  $("#trMsg").textContent = ""; $("#trMsg").classList.remove("err"); $("#trKey").value = "";
+  await trRefreshKey(false);
+  $("#trDlg").classList.remove("hidden");
+};
+$("#btnTrKeyEdit").onclick = () => trRefreshKey(true);
+$("#trKeyLink").onclick = (e) => { e.preventDefault(); api("/api/open_url", { url: e.currentTarget.href }).catch(() => window.open(e.currentTarget.href)); };
+$("#btnTrKeySave").onclick = async () => {
+  const key = $("#trKey").value.trim();
+  if (!key) return;
+  $("#trMsg").classList.remove("err"); $("#trMsg").textContent = "Đang kiểm tra key…";
+  const r = await api("/api/claude_key", { key });
+  if (!r.ok) { $("#trMsg").classList.add("err"); $("#trMsg").textContent = r.error; return; }
+  $("#trKey").value = ""; $("#trMsg").textContent = "✓ Đã lưu key.";
+  await trRefreshKey(false);
+};
+$("#btnTrGo").onclick = async () => {
+  if ($("#trKey").value.trim()) { await $("#btnTrKeySave").onclick(); if ($("#trMsg").classList.contains("err")) return; }
+  const want = $("#inClip").value.trim();
+  if (want && (!S.project || S.project.clip !== want || document.body.classList.contains("noproj"))) {
+    if (!(await openClip({ noPoll: true }))) return;
+    for (let k = 0; k < 900; k++) {
+      const j = await api("/api/status");
+      if (!j.running) break;
+      status("⏳ Đang chuẩn bị clip… " + Math.round(j.elapsed) + "s");
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  if (!S.project) return status("Chọn clip trước.");
+  const r = await api("/api/make_transcript", { notes: $("#trNotes").value });
+  if (!r.ok) {
+    $("#trMsg").classList.add("err"); $("#trMsg").textContent = r.error;
+    if (r.need_key) trRefreshKey(true);
+    return;
+  }
+  $("#trDlg").classList.add("hidden");
+  pollJob();
+};
+
 let polling = false;
 async function pollJob() {
   if (polling) return;
@@ -1338,8 +1388,8 @@ async function pollJob() {
     const j = await api("/api/status");
     const last = j.log[j.log.length - 1] || "";
     status(`${j.running ? "⏳ " : ""}${last}  ${j.running ? "(" + Math.round(j.elapsed) + "s)" : ""}`, j.progress);
-    const showBusy = j.running && (j.name === "align" || j.name === "replace");
-    $("#busyTitle").textContent = j.name === "replace" ? "Đang so 2 bản clip…" : "Đang nghe giọng đọc…";
+    const showBusy = j.running && (j.name === "align" || j.name === "replace" || j.name === "transcript");
+    $("#busyTitle").textContent = j.name === "replace" ? "Đang so 2 bản clip…" : j.name === "transcript" ? "Đang tạo transcript ENG + VIE…" : "Đang nghe giọng đọc…";
     $("#busy").classList.toggle("hidden", !showBusy);
     if (showBusy) {
       $("#busyBar").style.width = Math.round((j.progress || 0) * 100) + "%";
@@ -1358,6 +1408,12 @@ async function pollJob() {
         document.body.classList.remove("setupopen");
         setTimeout(resizeCanvas, 0);
         changed();
+      } else if (j.name === "transcript" && j.result) {
+        $("#inScript").value = j.result.script; $("#inSource").value = j.result.source; $("#inLang").value = "mixed";
+        $("#alignNote").textContent = j.result.note;
+        toast("✓ Đã tạo transcript, đang dựng sub…");
+        const r = await api("/api/align", { script: j.result.script, source: j.result.source, vo_lang: "mixed", style: S.style });
+        if (r.ok) { if (S.cues.length) pushUndo(); setTimeout(pollJob, 0); }
       } else if (j.name === "replace" && j.result) {
         loadProject(j.result.project);
         $("#alignNote").textContent = j.result.note;

@@ -236,3 +236,10 @@ body.resizing video{pointer-events:none}
 .dualbtn b{color:#9fe3c8;font-weight:700;margin-left:3px}
 .dualbtn,#btnOneLine{white-space:nowrap}
 .scripthint{margin:-2px 0 8px;font-size:12px;line-height:1.45;padding-left:178px}
+
+#trDlg{width:560px}
+#trDlg .trlab{display:block;margin:12px 0 6px;color:var(--muted)}
+#trDlg .row{display:flex;gap:8px}
+#trDlg input#trKey{flex:1}
+#trDlg textarea{width:100%;box-sizing:border-box;resize:vertical;background:var(--bg,#0e1117);color:inherit;border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit}
+#trMsg.err{color:#ff7b72}

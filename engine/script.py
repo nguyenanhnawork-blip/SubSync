@@ -38,7 +38,7 @@ def read_paragraphs(path: str) -> List[str]:
         if not p:
             continue
         p = re.sub(r"^[-–•*]\s+", "", p)  # bỏ gạch đầu dòng
-        if is_heading(p):
+        if ext != ".srt" and is_heading(p):      # SRT là lời thoại, không có tiêu đề: giữ mọi đoạn để 2 bản khớp số đoạn
             continue
         out.append(p)
     return out
@@ -55,7 +55,7 @@ def read_srt_times(path: str) -> List[tuple] | None:
         lines = [l for l in block.strip().splitlines()
                  if l.strip() and not re.match(r"^\d+$", l.strip()) and "-->" not in l]
         p = re.sub(r"^[-–•*]\s+", "", re.sub(r"\s+", " ", " ".join(lines)).strip())
-        if not p or is_heading(p):
+        if not p:
             continue
         if not m:
             return None

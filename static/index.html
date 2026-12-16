@@ -60,6 +60,10 @@
       <input id="inSource" placeholder="Bản tiếng Việt, chia đoạn giống bản ENG">
       <button data-pick="source">Chọn…</button>
     </div>
+    <div class="row">
+      <label></label>
+      <button id="btnMakeTr" class="small" title="App nghe giọng nói trong clip, Claude sửa lỗi nghe và dịch, rồi ghi 2 file transcript .srt cạnh clip">✨ Chưa có script? Tạo transcript ENG + VIE từ giọng nói…</button>
+    </div>
     <p class="note scripthint">Có 1 script: sub theo script đó. Có cả 2 (để Giọng đọc <b>Tự nhận</b> hoặc <b>Song ngữ</b>): người Việt nói hiện sub ENG, người nước ngoài nói hiện sub VIE, bật toggle ENG ⇄ VIE để đổi tay. Script là file .srt có timecode thì sub bám theo timecode đó. Để trống cả 2 = tự nghe giọng đọc.</p>
     <div class="row">
       <label>Giọng đọc</label>
@@ -225,6 +229,20 @@
     <div class="bigbar"><div id="busyBar"></div></div>
     <div id="busyText" class="note"></div>
   </div>
+</div>
+
+<div id="trDlg" class="dlg center hidden">
+  <h3>Tạo transcript ENG + VIE</h3>
+  <p class="note">App nghe toàn bộ lời thoại trong clip. Claude sửa lỗi nghe, chép đúng lời người nói, rồi dịch sang ngôn ngữ còn lại. Kết quả là 2 file <b>_transcript_ENG.srt</b> và <b>_transcript_VIE.srt</b> cạnh clip (không ghi đè file có sẵn), sau đó app dựng sub song ngữ luôn.</p>
+  <div id="trKeyBox">
+    <label class="trlab">API key Claude <small id="trKeyState"></small></label>
+    <div class="row"><input id="trKey" type="password" placeholder="sk-ant-…" autocomplete="off"><button id="btnTrKeySave" class="small">Lưu key</button></div>
+    <p class="note">Lấy key tại <a id="trKeyLink" href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com → API keys</a> (tài khoản Claude Console, tính phí theo lượt dùng, khác gói claude.ai). Key được lưu trong Keychain của máy. Clip 8 phút tốn khoảng 0,1–0,3 USD.</p>
+  </div>
+  <label class="trlab">Ghi chú cho người dịch <small>tuỳ chọn</small></label>
+  <textarea id="trNotes" rows="3" placeholder="Tên dự án, công ty, người, thuật ngữ… vd: REE, dự án điện gió V1-5 & V1-6 Vĩnh Long, monopile = cọc đơn"></textarea>
+  <p id="trMsg" class="note"></p>
+  <div class="dlgbtns"><button id="btnTrKeyEdit" class="small hidden">Đổi API key</button><div class="spacer"></div><button data-close>Huỷ</button><button id="btnTrGo" class="primary">Tạo transcript</button></div>
 </div>
 
 <div id="replaceDlg" class="dlg center hidden">

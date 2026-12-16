@@ -562,6 +562,93 @@ def wave():
     return send_file(wf, mimetype="application/json")
 
 
+# ---------------- tạo transcript ENG + VIE (Whisper nghe, Claude sửa lỗi + dịch) ----------------
+KEYCHAIN_SERVICE = "SubSync Claude API key"
+
+
+def claude_key() -> str:
+    """API key Anthropic: lưu trong Keychain của macOS (máy khác: prefs.json), hoặc biến môi trường."""
+    if sys.platform == "darwin":
+        r = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
+                           capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return load_prefs().get("claude_api_key") or os.environ.get("ANTHROPIC_API_KEY", "")
+
+
+def set_claude_key(key: str):
+    if sys.platform == "darwin":
+        subprocess.run(["security", "delete-generic-password", "-s", KEYCHAIN_SERVICE], capture_output=True)
+        if key:
+            subprocess.run(["security", "add-generic-password", "-s", KEYCHAIN_SERVICE, "-a", "SubSync", "-w", key],
+                           capture_output=True, check=True)
+        return
+    prefs = load_prefs()
+    prefs["claude_api_key"] = key
+    save_prefs(prefs)
+
+
+@app.get("/api/claude_key")
+def get_claude_key():
+    k = claude_key()
+    return jsonify(ok=True, has=bool(k), masked=(k[:10] + "…" + k[-4:]) if len(k) > 16 else "")
+
+
+@app.post("/api/claude_key")
+def post_claude_key():
+    key = ((request.json or {}).get("key") or "").strip()
+    if key:
+        try:                                  # thử key: lấy thông tin model (không tốn phí)
+            from engine.transcript import MODEL, make_client
+            make_client(key).models.retrieve(MODEL)
+        except Exception as e:  # noqa
+            msg = str(e)
+            if "401" in msg or "authentication" in msg.lower():
+                msg = "API key không đúng hoặc đã bị thu hồi."
+            return jsonify(ok=False, error=msg)
+    set_claude_key(key)
+    return jsonify(ok=True)
+
+
+@app.post("/api/make_transcript")
+def make_transcript():
+    p = STATE["project"]
+    if not p:
+        return jsonify(ok=False, error="Chưa mở clip")
+    key = claude_key()
+    if not key:
+        return jsonify(ok=False, need_key=True, error="Cần API key Claude để dịch.")
+    notes = ((request.json or {}).get("notes") or "").strip()
+
+    def job():
+        from engine import transcript
+        d = STATE["dir"]
+        wav = asr.extract_wav(p["clip"], os.path.join(d, "audio16k.wav"))
+        JOB["progress"] = 0.05
+
+        def prog(x):
+            JOB["progress"] = 0.05 + 0.6 * x
+        tr = asr.transcribe_mixed(wav, os.path.join(d, "transcript_mixed.json"), MIXED_LANGS, log, prog)
+        JOB["progress"] = 0.65
+
+        def prog2(x):
+            JOB["progress"] = 0.65 + 0.33 * x
+        paras = transcript.build(tr["words"], key, notes, log, prog2)
+        en, vi = transcript.save(paras, p["clip"])
+        p["script"], p["source"], p["vo_lang"] = en, vi, "mixed"
+        save_project()
+        n_en = sum(1 for x in paras if x["speaker_lang"] == "en")
+        note = (f"Đã tạo transcript {len(paras)} đoạn ({len(paras) - n_en} đoạn người nói tiếng Việt, "
+                f"{n_en} đoạn tiếng nước ngoài) → {os.path.basename(en)} · {os.path.basename(vi)}")
+        log(note)
+        JOB["progress"] = 1.0
+        return {"script": en, "source": vi, "note": note}
+
+    if not run_job("transcript", job):
+        return jsonify(ok=False, error="Đang chạy việc khác")
+    return jsonify(ok=True)
+
+
 @app.post("/api/align")
 def do_align():
     p = STATE["project"]
@@ -960,6 +1047,15 @@ def translation_import():
     save_project()
     log(f"Nhập bảng dịch: cập nhật chữ {n_text} sub, đổi track {n_track} sub ({os.path.basename(path)}).")
     return jsonify(ok=True, cues=p["cues"], n_text=n_text, n_track=n_track)
+
+
+@app.post("/api/open_url")
+def open_url():
+    url = (request.json or {}).get("url", "")
+    if not url.startswith("https://"):
+        return jsonify(ok=False)
+    webbrowser.open(url)
+    return jsonify(ok=True)
 
 
 @app.post("/api/reveal")

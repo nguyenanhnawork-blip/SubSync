@@ -90,6 +90,16 @@ Dùng khi clip có nhiều người nói khác tiếng, ví dụ người Việt
 3. Chỉnh tay trên dải ENG/VIE phía trên hàng sub: kéo trên chỗ ENG để bật khúc VIE, kéo 2 mép để chỉnh, double-click khúc để tắt. Chọn sub rồi bấm **T** để đổi riêng sub đó. Nút **ENG ⇄ VIE** bật/tắt dải cho project bất kỳ.
 4. Xuất: ProRes/Burn-in gộp cả 2 loại sub trên 1 lớp; FCPXML có 2 role **SUB ENG** / **SUB VIE**; SRT ra 2 file `_ENG.srt`, `_VIE.srt`.
 
+## Tạo transcript ENG + VIE từ giọng nói
+
+Chưa có script thì bấm **✨ Tạo transcript ENG + VIE từ giọng nói…** ở màn hình mở clip.
+
+1. App nghe toàn bộ lời thoại (Whisper, chạy trên máy).
+2. Claude sửa lỗi nghe, chép đúng lời người nói, rồi dịch sang ngôn ngữ còn lại.
+3. App ghi 2 file `<tên clip>_transcript_ENG.srt` và `_transcript_VIE.srt` cạnh clip (không ghi đè file có sẵn) và dựng sub song ngữ luôn.
+
+Cần API key Claude: lấy tại platform.claude.com → API keys (tài khoản Claude Console, tính phí theo lượt dùng, khác gói claude.ai). Key lưu trong Keychain của máy. Clip 8 phút tốn khoảng 0,1–0,3 USD. Ô **Ghi chú cho người dịch** giúp Claude viết đúng tên dự án, tên người, thuật ngữ.
+
 ## Cập nhật
 Mỗi lần mở, app kiểm tra bản mới trên GitHub (kiểm tra lại mỗi 6 giờ). Khi có bản mới, một thông báo hiện ở đầu màn hình:
 - **Có gì mới**: xem danh sách thay đổi.

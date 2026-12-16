@@ -2,6 +2,12 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.8.0
+- **Tạo transcript ENG + VIE ngay trong app**: nút **✨ Tạo transcript ENG + VIE từ giọng nói…** ở màn hình mở clip. App nghe lời thoại, Claude sửa lỗi nghe và dịch, rồi ghi `_transcript_ENG.srt` + `_transcript_VIE.srt` cạnh clip và dựng sub song ngữ luôn. Không cần tự làm transcript nữa.
+- Cần API key Claude (dán 1 lần, lưu trong Keychain). Có ô ghi chú tên dự án, thuật ngữ để dịch đúng.
+- Script .srt: giữ mọi đoạn (kể cả câu ngắn viết hoa như "OK.") để 2 bản ENG / VIE luôn khớp số đoạn.
+- Lần đầu mở bản này app cài thêm thư viện Claude (khoảng 1 phút).
+
 ## 1.7.6
 - Sửa lỗi sub **VIE** không bấm, không kéo giãn, không dời được trên timeline (chỉ sub ENG làm được).
 - Phím **M** gộp được sub ENG với sub VIE kề nhau: sub sau tự lấy bản cùng ngôn ngữ với sub đầu.
