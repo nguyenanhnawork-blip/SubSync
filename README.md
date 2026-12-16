@@ -55,10 +55,13 @@ Project cũ vẫn còn trong "Mở gần đây".
 | ⇧← / ⇧→ | Lùi / tới 1 giây |
 | ↑ / ↓ | Sub trước / sau |
 | S | Tách sub tại playhead |
-| M | Gộp với sub sau |
+| M | Gộp với sub sau (đang chọn nhiều: gộp cả nhóm) |
 | A | Thêm sub tại playhead |
 | I / O | Đặt điểm vào / ra = playhead |
-| Delete | Xoá sub |
+| Delete | Xoá sub (hoặc cả nhóm đang chọn) |
+| Kéo vùng trống trên hàng sub | Khung chọn nhiều sub; kéo 1 sub trong nhóm để dời cả nhóm |
+| ⇧ / ⌘ + click | Thêm / bớt sub vào nhóm chọn (trong danh sách: ⇧ chọn cả dải) |
+| ⌘A · Esc | Chọn tất cả · bỏ chọn nhóm |
 | Enter | Sửa chữ |
 | ⌘Z / ⇧⌘Z | Hoàn tác / làm lại |
 | ⌘S / ⇧⌘S | Lưu project / Lưu thành bản mới |

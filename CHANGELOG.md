@@ -2,6 +2,10 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.8.2
+- **Chọn nhiều sub cùng lúc**: kéo khung trên chỗ trống của hàng sub, hoặc giữ ⇧ / ⌘ rồi kéo ở bất kỳ đâu trên timeline. ⇧ / ⌘-click để thêm / bớt từng sub; trong danh sách, ⇧-click chọn cả dải. ⌘A chọn tất cả, Esc bỏ chọn.
+- Với nhóm đang chọn: kéo 1 sub trong nhóm để dời cả nhóm (không đè sub bên cạnh), M gộp cả nhóm thành 1 sub, Delete xoá cả nhóm, đổi style "Chỉ sub đang chọn" áp cho cả nhóm. Hoàn tác (⌘Z) được hết.
+
 ## 1.8.1
 - **Tạo transcript không cần API key**: app nghe clip → bấm **📋 Copy cho Claude** → dán vào khung chat Claude bạn đang dùng → copy kết quả dán lại vào app. App tự ghi 2 file transcript ENG + VIE cạnh clip và dựng sub song ngữ. Không cần tài khoản hay chi phí thêm.
 - Claude trả lời làm nhiều phần (clip dài) thì dán cả các phần, app tự ghép. Thiếu đoạn nào app báo rõ.

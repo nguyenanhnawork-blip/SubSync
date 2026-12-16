@@ -76,7 +76,8 @@ async function autoOneLine() {
 document.addEventListener("focusout", (e) => {
   if (S.project && (e.target.tagName === "TEXTAREA" || e.target.isContentEditable)) setTimeout(scheduleSave, 0);
 });
-function changed() { if (isDual()) applyRegions(); renderList(); draw(); updateOverlay(true); scheduleSave(); }
+function changed() {
+  if (S.multi.size) for (const c of [...S.multi]) if (!S.cues.includes(c)) S.multi.delete(c); if (isDual()) applyRegions(); renderList(); draw(); updateOverlay(true); scheduleSave(); }
 
 // ---------- font & wrap (giống engine/render.py) ----------
 const mctx = document.createElement("canvas").getContext("2d");
@@ -410,7 +411,7 @@ function renderList() {
   let warn = 0;
   S.cues.forEach((c, i) => {
     const row = document.createElement("div");
-    row.className = "cue" + (i === S.sel ? " sel" : "") + (hasOverride(c) ? " ovr" : "");
+    row.className = "cue" + (i === S.sel ? " sel" : isSel(i) ? " msel" : "") + (hasOverride(c) ? " ovr" : "");
     row.dataset.i = i;
     const low = c.conf !== undefined && c.conf < 0.45;
     if (low) warn++;
@@ -433,7 +434,15 @@ function renderList() {
     }
     const tb = row.querySelector(".trk");
     if (tb) tb.addEventListener("mousedown", (e) => { e.stopPropagation(); e.preventDefault(); cycleTrack(i); });
-    row.addEventListener("mousedown", () => select(i, true));
+    row.addEventListener("mousedown", (e) => {
+      if (e.shiftKey && S.sel >= 0) {          // ⇧-click: chọn cả dải từ sub đang chọn tới sub này
+        const [a, b] = [Math.min(S.sel, i), Math.max(S.sel, i)];
+        for (let k = a; k <= b; k++) S.multi.add(S.cues[k]);
+        select(i, false, true);
+      } else if (e.metaKey || e.ctrlKey) {     // ⌘-click: thêm / bớt 1 sub
+        toggleSel(i);
+      } else select(i, true);
+    });
     list.appendChild(row);
   });
   list.scrollTop = keep;
@@ -553,8 +562,31 @@ function makeToolbar(c) {
   return tb;
 }
 
-function select(i, seek) {
-  if (i === S.sel && !seek) return;
+// ---------- chọn nhiều sub: kéo khung trên timeline, ⇧/⌘-click, ⌘A ----------
+S.multi = new Set();                         // các sub đang chọn thêm (giữ object sub, không giữ số thứ tự)
+const isSel = (i) => i === S.sel || S.multi.has(S.cues[i]);
+function selIdx() {                          // số thứ tự các sub đang chọn, tăng dần
+  const out = [];
+  S.cues.forEach((c, i) => { if (isSel(i)) out.push(i); });
+  return out;
+}
+const multiOn = () => selIdx().length > 1;
+function clearMulti() { S.multi.clear(); }
+function toggleSel(i) {
+  if (S.sel >= 0) S.multi.add(S.cues[S.sel]);
+  const c = S.cues[i];
+  if (S.multi.has(c) && S.multi.size > 1) {
+    S.multi.delete(c);
+    const rest = selIdx();
+    S.sel = rest.length ? rest[0] : -1;
+    renderList(); draw(); updateOverlay(true);
+    if (!$("#paneStyle").classList.contains("hidden")) fillStyleDlg();
+  } else { S.multi.add(c); select(i, false, true); }
+  status(`Đang chọn ${selIdx().length} sub.`);
+}
+function select(i, seek, keepMulti) {
+  if (!keepMulti) clearMulti();
+  if (i === S.sel && !seek && !keepMulti) { renderList(); draw(); return; }
   S.sel = i;
   renderList();
   if (!$("#paneStyle").classList.contains("hidden")) fillStyleDlg();
@@ -773,7 +805,7 @@ function draw() {
     if (x1 < 0 || x0 > W) return;
     const k = laneOf(c), g = laneGeom(k), col = TRACK_COLORS[k % TRACK_COLORS.length];
     const TY = g.y, TH = g.h;
-    const sel = i === S.sel, low = c.conf !== undefined && c.conf < 0.45;
+    const sel = isSel(i), low = c.conf !== undefined && c.conf < 0.45;
     rr(x0 + 0.5, TY, Math.max(2, x1 - x0 - 1), TH, 5);
     const ovr = hasOverride(c);
     if (S.matches.includes(i) && !sel) { ctx.save(); rr(x0 - 1.5, TY - 1.5, Math.max(2, x1 - x0 + 2), TH + 3, 6); ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore(); rr(x0 + 0.5, TY, Math.max(2, x1 - x0 - 1), TH, 5); }
@@ -798,6 +830,11 @@ function draw() {
     }
     ctx.restore();
   });
+  if (S.drag && S.drag.mode === "box" && S.drag.moved) {    // khung kéo chọn
+    const g = laneGeom(), a = Math.min(S.drag.x0, S.drag.x1), b = Math.max(S.drag.x0, S.drag.x1);
+    ctx.fillStyle = "rgba(244,196,48,.12)"; ctx.fillRect(a, g.y - 4, b - a, g.h + 8);
+    ctx.strokeStyle = "#f4c430"; ctx.lineWidth = 1; ctx.setLineDash([4, 3]); ctx.strokeRect(a + 0.5, g.y - 3.5, b - a, g.h + 7); ctx.setLineDash([]);
+  }
   // playhead
   const px = t2x(video.currentTime || 0);
   ctx.strokeStyle = "#f4c430"; ctx.lineWidth = 1.5;
@@ -888,7 +925,27 @@ canvas.addEventListener("mousedown", (e) => {
     draw(); e.preventDefault(); return;
   }
   const h = hit(x, y);
+  const modKey = e.shiftKey || e.metaKey || e.ctrlKey;
+  if (modKey || (!h && laneAt(y) >= 0)) {
+    // giữ ⇧ / ⌘ rồi kéo ở bất kỳ đâu, hoặc kéo trên chỗ trống của hàng sub: khung chọn nhiều sub
+    // (⇧ / ⌘-click không kéo lên 1 sub: thêm / bớt sub đó vào nhóm)
+    S.drag = { mode: "box", x0: x, x1: x, moved: false, add: modKey, base: new Set(S.multi), baseSel: S.sel, clickIdx: h ? h.i : -1 };
+    e.preventDefault(); return;
+  }
+  if (h && h.mode === "move" && multiOn() && isSel(h.i)) {   // kéo thân 1 sub trong nhóm: dời cả nhóm
+    pushUndo();
+    const idx = selIdx(), set = new Set(idx);
+    let lo = -1e9, hi = 1e9;
+    for (const k of idx) {
+      const c = S.cues[k];
+      if (!set.has(k - 1)) lo = Math.max(lo, (S.cues[k - 1] ? S.cues[k - 1].end : 0) - c.start);
+      if (!set.has(k + 1)) hi = Math.min(hi, (S.cues[k + 1] ? S.cues[k + 1].start : S.dur || 1e9) - c.end);
+    }
+    S.drag = { mode: "gmove", x0: x, moved: false, lo, hi, items: idx.map((k) => ({ c: S.cues[k], s0: S.cues[k].start, e0: S.cues[k].end })) };
+    e.preventDefault(); return;
+  }
   if (h) {
+    clearMulti();
     pushUndo();
     const c = S.cues[h.i];
     const nb = h.mode === "in" ? S.cues[h.i - 1] : h.mode === "out" ? S.cues[h.i + 1] : null;
@@ -915,6 +972,26 @@ window.addEventListener("mousemove", (e) => {
   }
   if (d.mode === "scrub") { video.currentTime = Math.max(0, Math.min(S.dur, x2t(x))); draw(); return; }
   if (d.mode[0] === "r") { stripDrag(d, x); return; }
+  if (d.mode === "box") {
+    if (!d.moved && Math.abs(x - d.x0) < 4) return;
+    d.moved = true; d.x1 = x;
+    const t0 = x2t(Math.min(d.x0, x)), t1 = x2t(Math.max(d.x0, x));
+    S.multi = d.add ? new Set(d.base) : new Set();
+    if (d.add && d.baseSel >= 0 && S.cues[d.baseSel]) S.multi.add(S.cues[d.baseSel]);
+    let first = -1;
+    S.cues.forEach((c, i) => { if (c.end > t0 && c.start < t1) { S.multi.add(c); if (first < 0) first = i; } });
+    const idx = selIdx();
+    S.sel = first >= 0 ? first : idx.length ? idx[0] : -1;
+    if (S.multi.size === 1 && S.cues[S.sel] && S.multi.has(S.cues[S.sel])) S.multi.clear();
+    draw(); return;
+  }
+  if (d.mode === "gmove") {
+    if (!d.moved && Math.abs(x - d.x0) < 4) return;
+    d.moved = true;
+    const dt = Math.max(d.lo, Math.min(d.hi, snap((x - d.x0) / S.pxPerSec)));
+    for (const it of d.items) { it.c.start = it.s0 + dt; it.c.end = it.e0 + dt; }
+    draw(); updateOverlay(true); return;
+  }
   const c = S.cues[d.i], prev = S.cues[d.i - 1], next = S.cues[d.i + 1];
   if (!d.moved && Math.abs(x - d.x0) < 4) return; // chống lỡ tay: phải kéo quá 4px mới tính
   const dt = (x - d.x0) / S.pxPerSec, minD = 2 / S.fps;
@@ -955,6 +1032,17 @@ window.addEventListener("mouseup", () => {
     status(`Có ${S.regions.length} khúc VIE, còn lại là ENG.`);
     return;
   }
+  if (d.mode === "box") {
+    if (!d.moved && d.clickIdx >= 0) { toggleSel(d.clickIdx); return; }
+    if (!d.moved) {                          // chỉ bấm, không kéo: bỏ chọn nhóm, dời playhead tới đó
+      if (!d.add) clearMulti();
+      video.currentTime = Math.max(0, Math.min(S.dur, x2t(d.x0)));
+    } else status(`Đang chọn ${selIdx().length} sub · kéo 1 sub trong nhóm để dời cả nhóm · Delete xoá · M gộp`);
+    renderList(); draw(); updateOverlay(true);
+    if (!$("#paneStyle").classList.contains("hidden")) fillStyleDlg();
+    return;
+  }
+  if (d.mode === "gmove") { if (!d.moved) S.undo.pop(); else changed(); return; }
   if (d.mode !== "scrub") { if (!d.moved) S.undo.pop(); else changed(); }
 });
 canvas.addEventListener("auxclick", (e) => { if (e.button === 1) e.preventDefault(); });
@@ -1039,6 +1127,24 @@ function splitCue() {
   S.sel = i + 1; changed();
 }
 function mergeCue() {
+  if (multiOn()) {                           // chọn nhiều sub: gộp hết vào sub đầu
+    const idx = selIdx();
+    pushUndo();
+    const a = S.cues[idx[0]];
+    for (const k of idx.slice(1)) {
+      const b = S.cues[k];
+      if (isDual() && a.track !== b.track && b.alt) [b.text, b.alt] = [b.alt, b.text];
+      a.text = (a.text.trim() + " " + b.text.trim()).trim();
+      if (a.src || b.src) a.src = ((a.src || "") + " " + (b.src || "")).trim();
+      if (a.alt || b.alt) a.alt = ((a.alt || "") + " " + (b.alt || "")).trim();
+      a.end = Math.max(a.end, b.end);
+      a.conf = Math.min(a.conf ?? 1, b.conf ?? 1);
+    }
+    for (const k of idx.slice(1).reverse()) S.cues.splice(k, 1);
+    clearMulti(); S.sel = idx[0];
+    changed(); status(`Đã gộp ${idx.length} sub.`);
+    return;
+  }
   const i = S.sel;
   if (i < 0 || i >= S.cues.length - 1) return;
   pushUndo();
@@ -1053,6 +1159,15 @@ function mergeCue() {
   changed();
 }
 function deleteCue() {
+  if (multiOn()) {
+    const idx = selIdx();
+    pushUndo();
+    for (const k of idx.reverse()) S.cues.splice(k, 1);
+    clearMulti();
+    S.sel = Math.min(idx[idx.length - 1], S.cues.length - 1);
+    changed(); status(`Đã xoá ${idx.length} sub.`);
+    return;
+  }
   if (S.sel < 0) return;
   pushUndo();
   S.cues.splice(S.sel, 1);
@@ -1119,6 +1234,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "ArrowRight") { e.preventDefault(); video.currentTime = Math.min(S.dur, video.currentTime + (e.shiftKey ? 1 : f)); }
   else if (e.key === "ArrowUp") { e.preventDefault(); select(Math.max(0, S.sel - 1), true); }
   else if (e.key === "ArrowDown") { e.preventDefault(); select(Math.min(S.cues.length - 1, S.sel + 1), true); }
+  else if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); S.cues.forEach((c) => S.multi.add(c)); if (S.sel < 0) S.sel = 0; renderList(); draw(); status(`Đang chọn ${S.cues.length} sub.`); }
   else if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); showTab("subs"); $("#search").focus(); $("#search").select(); }
   else if (mod) return;
   else if (e.key === "s" || e.key === "S") splitCue();
@@ -1131,6 +1247,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "?") $("#btnHelp").click();
   else if (e.key === "1" || e.key === "2" || e.code === "Digit1" || e.code === "Digit2") zoomHovered(e.key === "2" || e.code === "Digit2" ? 1 : -1);
   else if (e.key === "f" || e.key === "F") resetView();
+  else if (e.key === "Escape" && S.multi.size) { clearMulti(); renderList(); draw(); }
   else if (e.key === "Escape") { $$(".dlg").forEach((d) => d.classList.add("hidden")); document.body.classList.remove("setupopen"); }
   else if (e.key === "Enter" && S.sel >= 0) { const ta = document.querySelector(".cue.sel textarea"); if (ta) ta.focus(); }
   else return;
@@ -1562,7 +1679,8 @@ function fillStyleDlg() {
     b.classList.toggle("on", b.dataset.scope === S.scope);
     if (b.dataset.scope === "en" || b.dataset.scope === "vi") b.classList.toggle("hidden", !isDual());
   });
-  $("#scopeCueLbl").textContent = S.sel >= 0 ? `Chỉ sub #${S.sel + 1}` : "Chỉ sub đang chọn";
+  const nSel = selIdx().length;
+  $("#scopeCueLbl").textContent = nSel > 1 ? `${nSel} sub đang chọn` : S.sel >= 0 ? `Chỉ sub #${S.sel + 1}` : "Chỉ sub đang chọn";
   $("#btnStyleReset").classList.toggle("hidden", !cueMode && !trMode);
   const trLab = S.scope === "en" ? "ENG" : "VIE";
   $("#styleHint").textContent = cueMode
@@ -1586,7 +1704,7 @@ function setStyleValue(k, v) {
   if (S.scope === "cue") {
     if (!c) return;
     if (S.styleArmed) { pushUndo(); S.styleArmed = false; }
-    c.style = { ...(c.style || {}), [k]: v };
+    for (const i of selIdx()) S.cues[i].style = { ...(S.cues[i].style || {}), [k]: v };   // chọn nhiều sub: đổi cả nhóm
   } else if (isTrackScope()) {
     if (k === "max_chars") { S.style[k] = v; return; }
     if (S.styleArmed) { pushUndo(); S.styleArmed = false; }

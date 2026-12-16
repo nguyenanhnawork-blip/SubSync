@@ -251,3 +251,4 @@ body.resizing video{pointer-events:none}
 #trDlg #trReply{margin-bottom:8px}
 #trDlg details{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
 #trDlg summary{cursor:pointer}
+.cue.msel{background:rgba(244,196,48,.08);box-shadow:inset 3px 0 0 #f4c43099}
