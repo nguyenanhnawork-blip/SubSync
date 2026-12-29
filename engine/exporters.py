@@ -9,7 +9,7 @@ import tempfile
 from typing import Callable, List
 from xml.sax.saxutils import escape
 
-from .media import encoders, ffmpeg_bin
+from .media import encoders, ffmpeg_bin, fps_frac, probe
 from .render import REF_H, cue_style, layout, merged, render_cue, wrap, sfont, font_file, font_names
 
 
@@ -51,9 +51,8 @@ def _rt(frames: int, fps: float) -> str:
     # thời gian hữu tỉ cho FCPXML
     if abs(fps - round(fps)) < 1e-6:
         return f"{frames * 100}/{int(round(fps)) * 100}s"
-    num = {23.976: 1001, 29.97: 1001, 59.94: 1001}.get(round(fps, 3), 1001)
-    den = int(round(fps * num))
-    return f"{frames * num}/{den}s"
+    f = fps_frac(fps)
+    return f"{frames * f.denominator}/{f.numerator}s"
 
 
 def export_fcpxml(cues, path, fps, W, H, duration, name="SUB EN", style=None, with_card=False, log=print, tracks=None):
@@ -227,7 +226,7 @@ def _run_ffmpeg(cmd, total_sec, progress: Callable[[float], None] | None):
 def _encode_still(png: str, mov: str, fps: float):
     subprocess.run([ffmpeg_bin(), "-v", "error", "-y", "-i", png, "-frames:v", "1",
                     "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
-                    "-alpha_bits", "8", "-vendor", "apl0", "-r", str(fps), mov], check=True)
+                    "-alpha_bits", "8", "-vendor", "apl0", "-r", str(fps_frac(fps)), mov], check=True)
 
 
 def _first_packet(mov: str) -> bytes:
@@ -245,7 +244,6 @@ def _first_packet(mov: str) -> bytes:
 def export_prores(cues, path, fps, W, H, duration, style=None, progress=None, log=print):
     """Mỗi sub chỉ encode ProRes 1 lần, rồi ghép packet lặp lại -> nhanh và đúng từng frame."""
     from concurrent.futures import ThreadPoolExecutor
-    from fractions import Fraction
     import av
 
     total = int(round(duration * fps))
@@ -269,15 +267,13 @@ def export_prores(cues, path, fps, W, H, duration, style=None, progress=None, lo
         blank = _first_packet(jobs[0][1] + ".mov")
         frames = [_first_packet(b + ".mov") for _, b, _st in jobs[1:]]
         log("Ghép ProRes 4444 alpha…")
-        tb = Fraction(1, int(round(fps))) if abs(fps - round(fps)) < 1e-6 else Fraction(1001, int(round(fps * 1001)))
+        tb = 1 / fps_frac(fps)
         src = av.open(jobs[0][1] + ".mov")
         out = av.open(path, "w", format="mov")
-        st = out.add_stream_from_template(src.streams.video[0])
+        # opaque=True: chỉ chép packet; mặc định PyAV 15 sẽ mở encoder ProRes và báo lỗi.
+        st = out.add_stream_from_template(src.streams.video[0], opaque=True)
         st.time_base = tb
-        try:
-            st.codec_context.codec_tag = "ap4h"
-        except Exception:
-            pass
+        st.codec_context.codec_tag = "ap4h"
         timeline = [None] * total
         for i, c in enumerate(q):
             for f in range(c["s"], c["e"]):
@@ -319,7 +315,17 @@ def burnin_format(key: str | None) -> dict:
     return BURNIN_FORMATS.get(key or "", BURNIN_FORMATS[DEFAULT_BURNIN])
 
 
-def _burnin_codec_args(fmt: dict, H: int, enc: str, hw: bool = True):
+def h264_mbps(src: dict, W: int, H: int, fps: float) -> int:
+    """Bitrate H.264 khi burn-in: theo sát clip gốc để không mất chi tiết."""
+    kbps, codec = src.get("vkbps") or 0, src.get("vcodec")
+    if kbps and codec in ("h264", "hevc"):
+        want = kbps / 1000 * (1.5 if codec == "hevc" else 1)   # HEVC nén tốt hơn nên H.264 cần nhiều hơn
+    else:                                                      # ProRes… : tính theo số điểm ảnh, 4K25 ≈ 50 Mbps
+        want = W * H * fps * 0.24 / 1e6
+    return int(round(min(100, max(16 if W * H > 1920 * 1200 else 10, want))))
+
+
+def _burnin_codec_args(fmt: dict, mbps: int, enc: str, hw: bool = True):
     """(pixel format cuối filter, tham số video, tham số audio, tham số container)."""
     if fmt["codec"] == "prores":
         prof = fmt["profile"]
@@ -331,7 +337,7 @@ def _burnin_codec_args(fmt: dict, H: int, enc: str, hw: bool = True):
             pix = "yuv422p10le"
         return pix, v, ["-c:a", "pcm_s24le"], []
     if hw and "h264_videotoolbox" in enc:
-        v = ["-c:v", "h264_videotoolbox", "-b:v", "16M" if H > 1200 else "10M", "-allow_sw", "1"]
+        v = ["-c:v", "h264_videotoolbox", "-b:v", f"{mbps}M", "-allow_sw", "1"]
     else:
         v = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
     if fmt["ext"] == ".mov":
@@ -348,12 +354,15 @@ def export_burnin(cues, clip, path, fps, W, H, duration, style=None, progress=No
         log(f"Vẽ {len(q)} sub {W}x{H}…")
         lst = _concat_list(q, total, fps, W, H, style, tmp)
         enc = encoders()
+        mbps = h264_mbps(probe(clip), W, H, fps)
+        # ProRes là 10-bit: phải ghép sub ở 10-bit, "auto" sẽ hạ hình về 8-bit (sọc màu ở bầu trời, nền chuyển).
+        ov = "yuv422p10" if fmt["codec"] == "prores" else "auto"
 
         def run(hw):
-            pix, venc, aenc, mux = _burnin_codec_args(fmt, H, enc, hw)
-            log(f"Encode burn-in {fmt['label']} ({venc[1]})…")
+            pix, venc, aenc, mux = _burnin_codec_args(fmt, mbps, enc, hw)
+            log(f"Encode burn-in {fmt['label']} ({venc[1]}{f', {mbps} Mbps' if '-b:v' in venc else ''})…")
             cmd = [ffmpeg_bin(), "-v", "error", "-y", "-i", clip, "-f", "concat", "-safe", "0", "-i", lst,
-                   "-filter_complex", f"[1:v]fps={fps},format=rgba[s];[0:v][s]overlay=0:0:eof_action=pass:format=auto,format={pix}[v]",
+                   "-filter_complex", f"[1:v]fps={fps_frac(fps)},format=rgba[s];[0:v][s]overlay=0:0:eof_action=pass:format={ov},format={pix}[v]",
                    "-map", "[v]", "-map", "0:a?", *venc, *aenc, *mux, path]
             _run_ffmpeg(cmd, duration, progress)
 

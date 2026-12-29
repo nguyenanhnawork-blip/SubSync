@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+from fractions import Fraction
 from functools import lru_cache
 
 
@@ -26,6 +27,17 @@ def encoders() -> str:
         return ""
 
 
+def fps_frac(fps: float) -> Fraction:
+    """fps chính xác dạng phân số. ffmpeg chỉ in 2 số lẻ (23.98), trong khi tốc độ thật là 24000/1001."""
+    n = round(fps)
+    if abs(fps - n) < 1e-6:
+        return Fraction(n)
+    for base in (24, 30, 48, 60, 120):
+        if abs(fps - base * 1000 / 1001) < 0.0065:
+            return Fraction(base * 1000, 1001)
+    return Fraction(round(fps * 1001), 1001)
+
+
 def probe(clip: str) -> dict:
     r = subprocess.run([ffmpeg_bin(), "-hide_banner", "-i", clip], capture_output=True, text=True)
     err = r.stderr
@@ -36,9 +48,19 @@ def probe(clip: str) -> dict:
     m = re.search(r"Video: .*?(\d{3,5})x(\d{3,5})", err)
     if m:
         info["width"], info["height"] = int(m[1]), int(m[2])
+        # Clip quay dọc bằng điện thoại: file lưu khung ngang + thẻ xoay, ffmpeg và trình duyệt tự xoay khi đọc.
+        after = re.split(r"\n\s*Stream #", err[m.start():])[0]
+        rot = re.search(r"rotation of (-?[\d.]+) degrees", after)
+        if rot and round(abs(float(rot[1]))) % 180 == 90:
+            info["width"], info["height"] = info["height"], info["width"]
     m = re.search(r"([\d.]+) fps", err)
     if m:
-        info["fps"] = float(m[1])
+        info["fps"] = float(fps_frac(float(m[1])))
+    m = re.search(r"Video: (\w+)(.*)", err)
+    if m:
+        info["vcodec"] = m[1]
+        kb = re.search(r"(\d+) kb/s", m[2]) or re.search(r"bitrate: (\d+) kb/s", err)
+        info["vkbps"] = int(kb[1]) if kb else 0
     info["has_audio"] = "Audio:" in err
     return info
 

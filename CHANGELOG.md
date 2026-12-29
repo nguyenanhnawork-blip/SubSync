@@ -2,6 +2,13 @@
 
 Mỗi bản mới thêm một mục `## x.y.z` ở trên cùng. App đọc phần này để hiện "Có gì mới".
 
+## 1.8.3
+- **Sửa lỗi không xuất được ProRes 4444 alpha** (báo lỗi ở mọi clip).
+- **Burn-in ProRes giữ đủ màu 10-bit**: trước đây hình bị hạ về 8-bit, dễ thấy sọc ở bầu trời và nền chuyển màu.
+- **Burn-in H.264 nét hơn**: bitrate theo sát clip gốc thay vì cố định 16 Mbps (4K) / 10 Mbps (1080p). File xuất ra vì vậy nặng hơn, gần bằng clip gốc.
+- **Clip 23.976 fps không còn bị lệch** trong FCPXML và ProRes alpha (trước đây lệch khoảng 0,1 giây sau 10 phút). File FCPXML đã xuất từ clip loại này nên xuất lại.
+- **Clip quay dọc bằng điện thoại**: sub burn-in nằm đúng giữa khung, không còn bị lệch và cắt mất.
+
 ## 1.8.2
 - **Chọn nhiều sub cùng lúc**: kéo khung trên chỗ trống của hàng sub, hoặc giữ ⇧ / ⌘ rồi kéo ở bất kỳ đâu trên timeline. ⇧ / ⌘-click để thêm / bớt từng sub; trong danh sách, ⇧-click chọn cả dải. ⌘A chọn tất cả, Esc bỏ chọn.
 - Với nhóm đang chọn: kéo 1 sub trong nhóm để dời cả nhóm (không đè sub bên cạnh), M gộp cả nhóm thành 1 sub, Delete xoá cả nhóm, đổi style "Chỉ sub đang chọn" áp cho cả nhóm. Hoàn tác (⌘Z) được hết.

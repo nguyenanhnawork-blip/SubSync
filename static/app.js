@@ -1401,7 +1401,7 @@ function loadProject(p) {
   S.fps = p.info.fps || 25; S.dur = p.info.duration || 0;
   S.cues = p.cues || []; S.style = p.style; S.sel = -1; S.undo = []; S.redo = [];
   S.tracks = p.tracks && p.tracks.length > 1 ? p.tracks : null; S.regions = p.regions || []; S.selRegion = -1; syncDualBtn();
-  $("#clipName").textContent = `${p.clip.split("/").pop()} · ${p.info.width}×${p.info.height} · ${S.fps}p · ${tc(S.dur)}`;
+  $("#clipName").textContent = `${p.clip.split("/").pop()} · ${p.info.width}×${p.info.height} · ${+S.fps.toFixed(3)}p · ${tc(S.dur)}`;
   $("#inClip").value = p.clip;   // nếu vừa mở file .subsync thì ô clip đổi thành clip thật
   if (p.script) $("#inScript").value = p.script;
   if (p.source) $("#inSource").value = p.source;
